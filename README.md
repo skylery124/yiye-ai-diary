@@ -176,7 +176,7 @@ Copy-Item android\app\build\outputs\apk\release\app-release.apk dist\yiye-1.4.0-
 
 `v1.4.0` 已由 GitHub Actions `48965539345` 成功构建并发布。GitHub Release 资产与 App 更新源均指向 `versionCode=5`、`versionName=1.4.0`，SHA-256 为 `a1cc5f644f1099deed53fa6209fa5d55e953bfaac9517a9b29d539d783d70c26`，APK v2 签名证书 SHA-256 为 `46dc2e168b7c7a9e7c3a88357b5f645d633cff5a38583921029b63e6c817a783`。
 
-`v1.4.1` 将首页顶部收敛为日期与三个小图标（整理日记、写日记、历史对话），并接入 Android 原生返回事件：侧滑或系统返回会先关闭弹层、退出子页面和日记详情，再回到对话页，最后才退出 App。`versionCode=6`。
+`v1.4.1` 已由 GitHub Actions `48968973645` 成功构建并发布：首页顶部收敛为日期与三个小图标（整理日记、写日记、历史对话），并接入 Android 原生返回事件，侧滑或系统返回会先关闭弹层、退出子页面和日记详情，再回到对话页，最后才退出 App。该版本 `versionCode=6`、`versionName=1.4.1`，SHA-256 为 `0358b4f8f7ce4e6b8275c64728e90b5e6fa2d8caeb9a4b51e127b102f393f3c0`，APK v2 签名证书 SHA-256 仍为 `46dc2e168b7c7a9e7c3a88357b5f645d633cff5a38583921029b63e6c817a783`。
 
 签名材料与发布凭证分别通过仓库的 Actions Secrets 注入。服务端设置 `ANDROID_RELEASE_PUBLISH_TOKEN`，并由现有 HTTPS 反向代理接收发布包。手机使用 App 登录态下载文件，校验 SHA-256、包名、版本号和签名。
 
