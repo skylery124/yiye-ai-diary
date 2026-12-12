@@ -813,6 +813,38 @@ class MemoryBookTests(unittest.TestCase):
         self.assertEqual(updated_book["habits"], ["傍晚散步"])
         self.assertEqual(updated_book["boundaries"], ["不想被连续追问"])
 
+    def test_memory_curation_uses_only_user_messages(self) -> None:
+        self.session.add(
+            ChatMessage(
+                user_id=self.user.id,
+                logical_date="2026-12-11",
+                role="assistant",
+                content="AI 的回复不应进入长期记忆。",
+            )
+        )
+        self.session.commit()
+        mock_curate = AsyncMock(
+            return_value=(
+                {"summary": "用户在做 AI 日记应用。"},
+                AIResult("", "memory-model", {"total_tokens": 20}),
+            )
+        )
+
+        with patch("app.memory.curate_memory_book", mock_curate):
+            _book, updated = asyncio.run(
+                refresh_memory_book(
+                    self.session,
+                    self.user,
+                    include_chat=True,
+                    force=True,
+                )
+            )
+
+        self.assertTrue(updated)
+        chat_material = mock_curate.await_args.kwargs["chat_material"]
+        self.assertIn("最近一直在做 AI 日记应用，想让它更懂我。", chat_material)
+        self.assertNotIn("AI 的回复不应进入长期记忆。", chat_material)
+
     def test_chat_backlog_is_consumed_oldest_first_without_gaps(self) -> None:
         self.session.add(
             MemoryBook(
