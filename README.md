@@ -2,7 +2,7 @@
 
 一款以对话为入口的 AI 日记 Android 应用。用户与 AI 聊天，系统按逻辑日沉淀对话，并可将当天内容整理成日记；也支持手写、修改和删除日记。
 
-App 开发版本：`1.5.0`；后端：`1.6.0`；运营后台：`1.3.0`。已发布版本见 GitHub Releases。
+App 已发布版本：`1.5.0`；后端：`1.6.0`；运营后台：`1.3.0`。发布记录见 GitHub Releases。
 
 - App API：`https://47.118.55.141/ai-diary/api/v1`
 - 运营后台：`https://47.118.55.141/ai-diary/admin/`
@@ -228,6 +228,8 @@ Copy-Item android\app\build\outputs\apk\release\app-release.apk dist\yiye-1.5.0-
 `v1.4.0` 已由 GitHub Actions `48965539345` 成功构建并发布。GitHub Release 资产与 App 更新源均指向 `versionCode=5`、`versionName=1.4.0`，SHA-256 为 `a1cc5f644f1099deed53fa6209fa5d55e953bfaac9517a9b29d539d783d70c26`，APK v2 签名证书 SHA-256 为 `46dc2e168b7c7a9e7c3a88357b5f645d633cff5a38583921029b63e6c817a783`。
 
 `v1.4.1` 已由 GitHub Actions `48968973645` 成功构建并发布：首页顶部收敛为日期与三个小图标（整理日记、写日记、历史对话），并接入 Android 原生返回事件，侧滑或系统返回会先关闭弹层、退出子页面和日记详情，再回到对话页，最后才退出 App。该版本 `versionCode=6`、`versionName=1.4.1`，SHA-256 为 `0358b4f8f7ce4e6b8275c64728e90b5e6fa2d8caeb9a4b51e127b102f393f3c0`，APK v2 签名证书 SHA-256 仍为 `46dc2e168b7c7a9e7c3a88357b5f645d633cff5a38583921029b63e6c817a783`。
+
+`v1.5.0` 已由 GitHub Actions `48979927282` 成功构建并发布：新增每用户长期记忆本、聊天上下文压缩、记忆本查看/手动更新/清空、后台记忆本面板、人格卡片和个人 AI 配置。该版本 `versionCode=7`、`versionName=1.5.0`，APK 大小 `1212081` 字节，SHA-256 为 `c0d2e8b66dee8ca405184b8443c9b3c2214992868d1508112c12b768c7dd5d98`，APK v2 签名证书 SHA-256 仍为 `46dc2e168b7c7a9e7c3a88357b5f645d633cff5a38583921029b63e6c817a783`。
 
 签名材料与发布凭证分别通过仓库的 Actions Secrets 注入。服务端设置 `ANDROID_RELEASE_PUBLISH_TOKEN`，并由现有 HTTPS 反向代理接收发布包。手机使用 App 登录态下载文件，校验 SHA-256、包名、版本号和签名。
 
