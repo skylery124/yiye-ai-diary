@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -17,7 +18,11 @@ from app.main import app
 from app.models import ChatMessage, User
 from app.schemas import MAX_PREVIEW_DATA_CHARS, MAX_TEXT_EXCERPT_CHARS
 from app.security import create_user_token
-from app.services import generate_diary_for_day, message_to_dict
+from app.services import (
+    generate_diary_for_day,
+    message_to_dict,
+    prune_expired_attachment_previews,
+)
 from app.time_utils import current_logical_date
 
 
@@ -267,6 +272,107 @@ class ChatAttachmentApiTests(unittest.TestCase):
             "最多只能添加 3 个附件",
             json.dumps(too_many.json(), ensure_ascii=False),
         )
+
+    def test_user_attachment_quota_rejects_oversized_accumulation(self) -> None:
+        payload = {
+            "text": "",
+            "attachments": [
+                {
+                    "kind": "image",
+                    "name": "sunset.jpg",
+                    "mime_type": "image/jpeg",
+                    "size_bytes": len(TINY_JPEG_BYTES),
+                    "preview_data": TINY_JPEG_DATA_URL,
+                }
+            ],
+        }
+        with patch("app.main.MAX_USER_ATTACHMENT_CHARS", 100):
+            response = self._post_chat(payload)
+        self.assertEqual(response.status_code, 413, response.text)
+        self.assertIn(
+            "附件空间已满",
+            json.dumps(response.json(), ensure_ascii=False),
+        )
+        self.mock_converse.assert_not_awaited()
+        with Session(self.engine) as db:
+            self.assertEqual(
+                len(db.scalars(select(ChatMessage)).all()),
+                0,
+            )
+
+    def test_expired_image_previews_are_pruned_but_metadata_remains(self) -> None:
+        day = current_logical_date().isoformat()
+        with Session(self.engine) as db:
+            message = ChatMessage(
+                user_id=41,
+                logical_date=day,
+                role="user",
+                content="一张旧照片",
+                attachments_json=json.dumps(
+                    [
+                        {
+                            "kind": "image",
+                            "name": "old.jpg",
+                            "mime_type": "image/jpeg",
+                            "size_bytes": len(TINY_JPEG_BYTES),
+                            "preview_data": TINY_JPEG_DATA_URL,
+                        },
+                        {
+                            "kind": "file",
+                            "name": "old.txt",
+                            "mime_type": "text/plain",
+                            "size_bytes": 10,
+                            "text_excerpt": "保留这段文字",
+                        },
+                    ],
+                    ensure_ascii=False,
+                ),
+                created_at=datetime.utcnow() - timedelta(days=31),
+            )
+            db.add(message)
+            db.commit()
+
+            changed = prune_expired_attachment_previews(
+                db,
+                user_id=41,
+                retention_days=30,
+            )
+            self.assertEqual(changed, 1)
+            db.refresh(message)
+            stored = json.loads(message.attachments_json)
+            self.assertNotIn("preview_data", stored[0])
+            self.assertEqual(stored[0]["name"], "old.jpg")
+            self.assertEqual(stored[1]["text_excerpt"], "保留这段文字")
+
+    def test_chat_history_preview_response_has_a_hard_budget(self) -> None:
+        response = self._post_chat(
+            {
+                "text": "",
+                "attachments": [
+                    {
+                        "kind": "image",
+                        "name": "budget.jpg",
+                        "mime_type": "image/jpeg",
+                        "size_bytes": len(TINY_JPEG_BYTES),
+                        "preview_data": TINY_JPEG_DATA_URL,
+                    }
+                ],
+            }
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        with patch("app.main.MAX_CHAT_PREVIEW_RESPONSE_CHARS", 1):
+            history = self.client.get("/v1/chat", headers=self.headers)
+        self.assertEqual(history.status_code, 200)
+        body = history.json()
+        self.assertTrue(body["previews_truncated"])
+        user_message = next(
+            item for item in body["messages"] if item["role"] == "user"
+        )
+        attachment = user_message["attachments"][0]
+        self.assertIsNone(attachment["preview_data"])
+        self.assertTrue(attachment["preview_omitted"])
+        self.assertEqual(attachment["name"], "budget.jpg")
 
     def test_ai_context_ignores_assistant_attachments_and_preview_bytes(self) -> None:
         day = current_logical_date().isoformat()

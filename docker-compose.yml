@@ -4,11 +4,12 @@ services:
   api:
     build:
       context: ./server
-    image: yiye-api:1.5.1
+    image: yiye-api:1.5.2
     restart: unless-stopped
     env_file:
       - ./.env
     environment:
+      APP_ENV: production
       TZ: Asia/Shanghai
     volumes:
       - ./data:/data

@@ -214,25 +214,34 @@
       <main class="app-main" id="appMain">
         <section class="page chat-page is-active" id="pageChat" data-page="chat">
           <header class="page-header chat-header">
-            <div class="chat-header-top">
-              <button class="chat-history-button" type="button" id="historyButton">
+            <time id="chatEyebrow"></time>
+            <div class="chat-header-actions">
+              <button
+                class="icon-button chat-header-icon chat-header-icon--organize"
+                type="button"
+                id="quickOrganizeButton"
+                aria-label="整理日记"
+                title="整理日记"
+              >
+                <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+              </button>
+              <button
+                class="icon-button chat-header-icon chat-header-icon--write"
+                type="button"
+                id="quickWriteButton"
+                aria-label="写日记"
+                title="写日记"
+              >
+                <svg class="icon" aria-hidden="true"><use href="#i-feather"></use></svg>
+              </button>
+              <button
+                class="icon-button chat-header-icon"
+                type="button"
+                id="historyButton"
+                aria-label="查看历史对话"
+                title="历史对话"
+              >
                 <svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>
-                <span>历史对话</span>
-              </button>
-              <time id="chatEyebrow"></time>
-            </div>
-            <div class="chat-quick-actions">
-              <button class="chat-quick-button" type="button" id="quickOrganizeButton">
-                <span class="chat-quick-icon chat-quick-icon--ai">
-                  <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
-                </span>
-                <span><strong>整理日记</strong><small>把今天收成一页</small></span>
-              </button>
-              <button class="chat-quick-button" type="button" id="quickWriteButton">
-                <span class="chat-quick-icon chat-quick-icon--write">
-                  <svg class="icon" aria-hidden="true"><use href="#i-feather"></use></svg>
-                </span>
-                <span><strong>写日记</strong><small>自己留下这一页</small></span>
               </button>
             </div>
           </header>

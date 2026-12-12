@@ -91,6 +91,7 @@ const state = {
   keyboardMode: false,
   keyboardWasVisible: false,
   nativeKeyboardVisible: null,
+  nativeBackListenerAttached: false,
 };
 
 const els = {
@@ -1491,6 +1492,58 @@ function requestCloseSubpage(name) {
   else closeSubpageVisual();
 }
 
+function handleAppBack() {
+  if (!els.confirmLayer.hidden) {
+    closeConfirm();
+    return true;
+  }
+  if (!els.attachmentPanel.hidden) {
+    toggleAttachmentPanel(false);
+    return true;
+  }
+  if (state.activeSheet) {
+    closeAllSheets();
+    return true;
+  }
+  if (state.subpage) {
+    requestCloseSubpage(state.subpage);
+    return true;
+  }
+  if (state.detail.open) {
+    requestCloseDiaryDetail();
+    return true;
+  }
+  if (history.state?.yiyeDiary || history.state?.yiyeSubpage) {
+    history.back();
+    return true;
+  }
+  if (state.currentPage !== "chat") {
+    switchPage("chat");
+    return true;
+  }
+  return false;
+}
+
+function bindNativeBackNavigation() {
+  const nativeApp = window.Capacitor?.Plugins?.App;
+  if (
+    state.nativeBackListenerAttached ||
+    !nativeApp?.addListener ||
+    !window.Capacitor?.isNativePlatform?.()
+  ) {
+    return;
+  }
+  state.nativeBackListenerAttached = true;
+  nativeApp.addListener("backButton", ({ canGoBack } = {}) => {
+    if (handleAppBack()) return;
+    if (canGoBack) {
+      history.back();
+      return;
+    }
+    nativeApp.exitApp?.();
+  });
+}
+
 function openEditor(date, diary = null) {
   if (!date) return;
   if (date > state.time?.logical_date) {
@@ -2655,11 +2708,7 @@ function bindEvents() {
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
-      if (!els.confirmLayer.hidden) closeConfirm();
-      else if (!els.attachmentPanel.hidden) toggleAttachmentPanel(false);
-      else if (state.activeSheet) closeAllSheets();
-      else if (state.subpage) requestCloseSubpage(state.subpage);
-      else if (state.detail.open) requestCloseDiaryDetail();
+      handleAppBack();
     }
   });
 
@@ -2707,6 +2756,7 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
+  bindNativeBackNavigation();
   updateComposerState();
 
   if (window.Capacitor?.isNativePlatform?.()) {

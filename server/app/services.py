@@ -51,6 +51,66 @@ class AIQuotaExceededError(RuntimeError):
     pass
 
 
+ATTACHMENT_PREVIEW_RETENTION_DAYS = 30
+
+
+def attachment_storage_chars(db: Session, user_id: int) -> int:
+    return int(
+        db.scalar(
+            select(
+                func.coalesce(
+                    func.sum(func.length(ChatMessage.attachments_json)),
+                    0,
+                )
+            ).where(ChatMessage.user_id == user_id)
+        )
+        or 0
+    )
+
+
+def prune_expired_attachment_previews(
+    db: Session,
+    user_id: int,
+    *,
+    retention_days: int = ATTACHMENT_PREVIEW_RETENTION_DAYS,
+) -> int:
+    cutoff = datetime.utcnow() - timedelta(days=max(0, retention_days))
+    messages = list(
+        db.scalars(
+            select(ChatMessage).where(
+                ChatMessage.user_id == user_id,
+                ChatMessage.created_at < cutoff,
+                ChatMessage.attachments_json.like("%preview_data%"),
+            )
+        ).all()
+    )
+    changed = 0
+    for message in messages:
+        try:
+            parsed = json.loads(message.attachments_json or "[]")
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(parsed, list):
+            continue
+        message_changed = False
+        for item in parsed:
+            if not isinstance(item, dict) or not item.get("preview_data"):
+                continue
+            item.pop("preview_data", None)
+            message_changed = True
+        if not message_changed:
+            continue
+        message.attachments_json = json.dumps(
+            parsed,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        changed += 1
+    if changed:
+        db.commit()
+    return changed
+
+
 def iso_utc(value: datetime | None) -> str | None:
     if value is None:
         return None

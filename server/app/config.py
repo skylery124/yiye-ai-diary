@@ -2,11 +2,33 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
+SUPPORTED_ENVIRONMENTS = {"development", "test", "production"}
+
+
+def _looks_like_placeholder(value: str) -> bool:
+    lowered = value.strip().lower()
+    return not lowered or lowered.startswith(
+        (
+            "replace-",
+            "replace_",
+            "change-me",
+            "change_me",
+            "your-",
+            "your_",
+            "example-",
+            "example_",
+            "placeholder",
+            "test-key",
+            "test_key",
+            "dummy-",
+            "dummy_",
+        )
+    )
 
 
 class Settings(BaseSettings):
@@ -45,6 +67,16 @@ class Settings(BaseSettings):
     android_release_dir: str = "/data/android-releases"
     android_release_publish_token: str = ""
 
+    @field_validator("app_env", mode="before")
+    @classmethod
+    def normalise_app_env(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("APP_ENV 必须是 development、test 或 production")
+        normalised = value.strip().lower()
+        if normalised not in SUPPORTED_ENVIRONMENTS:
+            raise ValueError("APP_ENV 必须是 development、test 或 production")
+        return normalised
+
     @property
     def cors_origins(self) -> list[str]:
         origins = [item.strip() for item in self.allowed_origins.split(",")]
@@ -54,30 +86,34 @@ class Settings(BaseSettings):
     def ai_key_configured(self) -> bool:
         return bool(self.ai_api_key.strip())
 
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
     @model_validator(mode="after")
     def validate_production_secrets(self) -> Settings:
-        if self.app_env.strip().lower() != "production":
+        if not self.is_production:
             return self
 
         jwt = self.jwt_secret.strip()
-        if self.jwt_algorithm != "HS256" or len(jwt) < 32 or jwt in {
-            "change-me-before-production",
-            "replace-with-at-least-32-random-bytes",
-        }:
+        if (
+            self.jwt_algorithm != "HS256"
+            or len(jwt) < 32
+            or len(set(jwt)) < 10
+            or _looks_like_placeholder(jwt)
+        ):
             raise ValueError("生产环境必须配置至少 32 字节的 HS256 JWT_SECRET")
 
         if (
             len(self.admin_password) < 12
             or self.admin_username.strip().lower() in {"", "admin"}
-            or self.admin_password in {
-                "change-me",
-                "replace-with-a-strong-password",
-            }
+            or _looks_like_placeholder(self.admin_password)
         ):
             raise ValueError("生产环境必须配置非默认的管理员账号和至少 12 位密码")
 
-        if not self.ai_key_configured:
-            raise ValueError("生产环境必须配置 AI_API_KEY")
+        ai_key = self.ai_api_key.strip()
+        if len(ai_key) < 20 or _looks_like_placeholder(ai_key):
+            raise ValueError("生产环境必须配置有效的 AI_API_KEY")
         return self
 
 

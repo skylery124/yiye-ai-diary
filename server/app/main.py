@@ -29,6 +29,8 @@ from .schemas import (
     ChatIn,
     DiaryPutIn,
     LoginIn,
+    MAX_CHAT_PREVIEW_RESPONSE_CHARS,
+    MAX_USER_ATTACHMENT_CHARS,
     PersonaIn,
     RefreshProfileIn,
     RegisterIn,
@@ -43,6 +45,7 @@ from .services import (
     AIQuotaExceededError,
     ManualDiaryConflictError,
     NoChatMessagesError,
+    attachment_storage_chars,
     auto_generate_missing_diaries,
     build_ai_user_content,
     build_memory_context,
@@ -55,6 +58,7 @@ from .services import (
     normalise_persona,
     persona_for_user,
     persona_storage_dict,
+    prune_expired_attachment_previews,
     quota_snapshot,
     record_usage,
     user_to_dict,
@@ -72,6 +76,27 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger("yiye")
+
+
+def _messages_with_preview_budget(messages: list[ChatMessage]) -> tuple[list[dict], bool]:
+    remaining = MAX_CHAT_PREVIEW_RESPONSE_CHARS
+    serialised: list[dict] = []
+    previews_truncated = False
+    for item in reversed(messages):
+        payload = message_to_dict(item)
+        for attachment in payload["attachments"]:
+            preview = attachment.get("preview_data")
+            if not preview:
+                continue
+            if len(preview) > remaining:
+                attachment["preview_data"] = None
+                attachment["preview_omitted"] = True
+                previews_truncated = True
+                continue
+            remaining -= len(preview)
+        serialised.append(payload)
+    serialised.reverse()
+    return serialised, previews_truncated
 
 
 async def diary_auto_loop() -> None:
@@ -120,9 +145,9 @@ app = FastAPI(
     title=settings.api_title,
     version=APP_VERSION,
     lifespan=lifespan,
-    docs_url="/docs" if settings.app_env != "production" else None,
+    docs_url="/docs" if not settings.is_production else None,
     redoc_url=None,
-    openapi_url="/openapi.json" if settings.app_env != "production" else None,
+    openapi_url="/openapi.json" if not settings.is_production else None,
 )
 
 app.add_middleware(
@@ -257,12 +282,14 @@ def get_chat(
             Diary.logical_date == logical_date,
         ).order_by(Diary.id.desc()).limit(1)
     )
+    serialised_messages, previews_truncated = _messages_with_preview_budget(messages)
     return {
         "date": logical_date,
         "is_today": logical_date == today.isoformat(),
         "boundary_hour": settings.day_boundary_hour,
-        "messages": [message_to_dict(item) for item in messages],
+        "messages": serialised_messages,
         "history_truncated": history_truncated,
+        "previews_truncated": previews_truncated,
         "has_diary": diary is not None,
         "diary": (
             {
@@ -327,15 +354,30 @@ async def send_chat(
     if existing_count >= 240:
         raise HTTPException(status_code=429, detail="今天的对话已经很多了，明天再继续吧")
 
+    attachments_json = json.dumps(
+        [item.model_dump(exclude_none=True) for item in payload.attachments],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    if payload.attachments:
+        projected_chars = attachment_storage_chars(db, user.id) + len(attachments_json)
+        if projected_chars > MAX_USER_ATTACHMENT_CHARS:
+            prune_expired_attachment_previews(db, user.id)
+            projected_chars = attachment_storage_chars(db, user.id) + len(
+                attachments_json
+            )
+        if projected_chars > MAX_USER_ATTACHMENT_CHARS:
+            raise HTTPException(
+                status_code=413,
+                detail="附件空间已满，请先清理旧对话后再试",
+            )
+
     user_message = ChatMessage(
         user_id=user.id,
         logical_date=today,
         role="user",
         content=payload.text.strip(),
-        attachments_json=json.dumps(
-            [item.model_dump(exclude_none=True) for item in payload.attachments],
-            ensure_ascii=False,
-        ),
+        attachments_json=attachments_json,
     )
     db.add(user_message)
     db.commit()
@@ -781,5 +823,5 @@ def update_persona(
 
 
 admin_dir = Path(__file__).resolve().parent.parent / "admin-web"
-if settings.app_env != "production" and admin_dir.exists():
+if not settings.is_production and admin_dir.exists():
     app.mount("/admin-ui", StaticFiles(directory=admin_dir, html=True), name="admin-ui")
