@@ -30,6 +30,10 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: ""
+          log-accepted-android-sdk-licenses: false
       - name: Prepare SDK and release inputs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,7 +41,9 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$(node -p 'require("./package.json").version')" == "$version" ]]
-          sdkmanager --install "platforms;android-37.0" "build-tools;36.0.0"
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/.android/sdk}}"
+          sdkmanager --sdk_root="$sdk_root" --install "platforms;android-37.0" "build-tools;36.0.0"
+          printf 'ANDROID_HOME=%s\n' "$sdk_root" >> "$GITHUB_ENV"
           apk="$RUNNER_TEMP/yiye-$version-release.apk"
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release download "$GITHUB_REF_NAME" --pattern "$(basename "$apk")" --dir "$RUNNER_TEMP"
