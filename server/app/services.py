@@ -4,15 +4,19 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import distinct, func, select
 from sqlalchemy.orm import Session
 
+from .ai_config import ai_config_summary, resolve_ai_config
 from .ai_client import AIResult, AIServiceError, NoDiaryMaterialError, generate_diary
 from .config import settings
+from .memory import memory_stats_for_user
 from .models import AiUsage, ChatMessage, Diary, User
+from .persona_cards import PERSONA_NOTE_MAX_CHARS, PERSONA_PRESET_LABELS
 from .schemas import MAX_PREVIEW_DATA_CHARS
 from .time_utils import current_logical_date
 
@@ -24,18 +28,8 @@ DEFAULT_USER_QUOTA_TOKENS = 100_000
 DEFAULT_PERSONA: dict[str, Any] = {
     "name": "一页",
     "preset": "warm",
-    "note": "温柔、清醒、会主动追问细节，不机械安慰",
-    "humor": 30,
-    "curiosity": 70,
+    "note": "温柔、清醒，会接住情绪，也能一起想办法",
     "directness": 50,
-}
-
-PERSONA_PRESET_LABELS = {
-    "warm": "温柔陪伴",
-    "clear": "清醒知心",
-    "light": "轻快朋友",
-    "quiet": "沉静诗人",
-    "custom": "自定义",
 }
 
 
@@ -153,6 +147,7 @@ def used_tokens_for_user(db: Session, user_id: int) -> int:
             select(func.coalesce(func.sum(AiUsage.total_tokens), 0)).where(
                 AiUsage.user_id == user_id,
                 AiUsage.success.is_(True),
+                AiUsage.billing_source == "server",
             )
         )
         or 0
@@ -172,6 +167,13 @@ def _clamp_score(value: Any, fallback: int) -> int:
     return max(0, min(100, number))
 
 
+def _normalise_persona_note(value: Any) -> str:
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"[^\S\n]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()[:PERSONA_NOTE_MAX_CHARS]
+
+
 def normalise_persona(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
         try:
@@ -188,7 +190,7 @@ def normalise_persona(raw: Any) -> dict[str, Any]:
     if not name:
         name = DEFAULT_PERSONA["name"]
     if "note" in raw:
-        note = re.sub(r"\s+", " ", str(raw.get("note") or "")).strip()[:200]
+        note = _normalise_persona_note(raw.get("note"))
     else:
         note = DEFAULT_PERSONA["note"]
 
@@ -197,10 +199,6 @@ def normalise_persona(raw: Any) -> dict[str, Any]:
         "preset": preset,
         "preset_label": PERSONA_PRESET_LABELS[preset],
         "note": note,
-        "humor": _clamp_score(raw.get("humor"), DEFAULT_PERSONA["humor"]),
-        "curiosity": _clamp_score(
-            raw.get("curiosity"), DEFAULT_PERSONA["curiosity"]
-        ),
         "directness": _clamp_score(
             raw.get("directness"), DEFAULT_PERSONA["directness"]
         ),
@@ -217,8 +215,6 @@ def persona_storage_dict(persona: dict[str, Any]) -> dict[str, Any]:
         "name": normalised["name"],
         "preset": normalised["preset"],
         "note": normalised["note"],
-        "humor": normalised["humor"],
-        "curiosity": normalised["curiosity"],
         "directness": normalised["directness"],
     }
 
@@ -373,6 +369,10 @@ def diary_to_dict(diary: Diary, message_count: int | None = None) -> dict:
         tags = json.loads(diary.tags_json or "[]")
     except json.JSONDecodeError:
         tags = []
+    try:
+        emotion_keywords = json.loads(diary.emotion_keywords_json or "[]")
+    except json.JSONDecodeError:
+        emotion_keywords = []
     return {
         "id": diary.id,
         "date": diary.logical_date,
@@ -380,6 +380,10 @@ def diary_to_dict(diary: Diary, message_count: int | None = None) -> dict:
         "content": diary.content,
         "summary": diary.summary,
         "memory_summary": diary.memory_summary,
+        "memo": diary.memo,
+        "emotion_keywords": (
+            emotion_keywords if isinstance(emotion_keywords, list) else []
+        ),
         "mood": diary.mood,
         "tags": tags if isinstance(tags, list) else [],
         "source": diary.source,
@@ -398,12 +402,14 @@ def record_usage(
     model: str,
     result: AIResult | None = None,
     error: str | None = None,
+    billing_source: str = "server",
 ) -> None:
     usage = result.usage if result else {}
     row = AiUsage(
         user_id=user_id,
         operation=operation,
         model=model,
+        billing_source=billing_source if billing_source in {"server", "user"} else "server",
         prompt_tokens=int(usage.get("prompt_tokens") or 0),
         completion_tokens=int(usage.get("completion_tokens") or 0),
         total_tokens=int(usage.get("total_tokens") or 0),
@@ -451,7 +457,7 @@ def build_memory_context(
         memory = re.sub(
             r"\s+",
             " ",
-            (diary.memory_summary or diary.summary or "").strip(),
+            (diary.memory_summary or "").strip(),
         )
         if not memory:
             continue
@@ -514,7 +520,11 @@ async def generate_diary_for_day(
         if not records:
             raise NoChatMessagesError("这一天还没有新的用户记录可以整理")
 
-        if quota_snapshot(db, user)["remaining_tokens"] <= 0:
+        ai_config = resolve_ai_config(user)
+        if (
+            (ai_config is None or ai_config.source == "server")
+            and quota_snapshot(db, user)["remaining_tokens"] <= 0
+        ):
             raise AIQuotaExceededError("AI 额度已用完，请联系管理员调整额度")
 
         try:
@@ -522,14 +532,22 @@ async def generate_diary_for_day(
                 user.nickname,
                 logical_date,
                 "\n".join(records),
+                ai_config=ai_config,
             )
         except AIServiceError as exc:
             record_usage(
                 db,
                 user_id=user.id,
                 operation="diary_generate",
-                model=settings.ai_summary_model,
+                model=(
+                    ai_config.summary_model
+                    if ai_config is not None
+                    else settings.ai_summary_model
+                ),
                 error=str(exc),
+                billing_source=(
+                    ai_config.source if ai_config is not None else "server"
+                ),
             )
             raise
 
@@ -540,9 +558,13 @@ async def generate_diary_for_day(
                 title=generated["title"],
                 content=generated["content"],
                 summary=generated["summary"],
-                memory_summary=generated["memory"],
+                memory_summary=generated.get("memory", ""),
+                memo=generated.get("memo", ""),
+                emotion_keywords_json=json.dumps(
+                    generated.get("emotion_keywords", []), ensure_ascii=False
+                ),
                 mood=generated["mood"],
-                tags_json=json.dumps(generated["tags"], ensure_ascii=False),
+                tags_json=json.dumps(generated.get("tags", []), ensure_ascii=False),
                 source="ai",
                 ai_model=result.model,
                 last_message_id=last_message_id,
@@ -552,9 +574,15 @@ async def generate_diary_for_day(
             existing.title = generated["title"]
             existing.content = generated["content"]
             existing.summary = generated["summary"]
-            existing.memory_summary = generated["memory"]
+            existing.memory_summary = generated.get("memory", "")
+            existing.memo = generated.get("memo", "")
+            existing.emotion_keywords_json = json.dumps(
+                generated.get("emotion_keywords", []), ensure_ascii=False
+            )
             existing.mood = generated["mood"]
-            existing.tags_json = json.dumps(generated["tags"], ensure_ascii=False)
+            existing.tags_json = json.dumps(
+                generated.get("tags", []), ensure_ascii=False
+            )
             existing.source = "ai"
             existing.ai_model = result.model
             existing.last_message_id = last_message_id
@@ -568,6 +596,9 @@ async def generate_diary_for_day(
             operation="diary_generate",
             model=result.model,
             result=result,
+            billing_source=(
+                ai_config.source if ai_config is not None else "server"
+            ),
         )
         logger.info(
             "generated diary user=%s date=%s tokens=%s",
@@ -579,7 +610,7 @@ async def generate_diary_for_day(
 
 
 async def auto_generate_missing_diaries(db: Session) -> int:
-    if not settings.auto_generate_diaries or not settings.ai_key_configured:
+    if not settings.auto_generate_diaries:
         return 0
 
     today = current_logical_date()
@@ -588,7 +619,17 @@ async def auto_generate_missing_diaries(db: Session) -> int:
     generated_count = 0
 
     for user in users:
-        if quota_snapshot(db, user)["remaining_tokens"] <= 0:
+        try:
+            ai_config = resolve_ai_config(user)
+        except ValueError as exc:
+            logger.warning("auto diary skipped invalid ai config user=%s error=%s", user.id, exc)
+            continue
+        if ai_config is None:
+            continue
+        if (
+            ai_config.source == "server"
+            and quota_snapshot(db, user)["remaining_tokens"] <= 0
+        ):
             continue
         date_rows = db.scalars(
             select(distinct(ChatMessage.logical_date))
@@ -635,6 +676,130 @@ async def auto_generate_missing_diaries(db: Session) -> int:
     return generated_count
 
 
+def _recent_month_keys(today: date, count: int = 6) -> list[str]:
+    keys: list[str] = []
+    month_index = today.year * 12 + today.month - 1
+    for offset in range(count - 1, -1, -1):
+        value = month_index - offset
+        year, zero_based_month = divmod(value, 12)
+        keys.append(f"{year:04d}-{zero_based_month + 1:02d}")
+    return keys
+
+
+def _longest_streak(days: set[date]) -> int:
+    longest = 0
+    current = 0
+    previous: date | None = None
+    for day in sorted(days):
+        if previous is not None and day == previous + timedelta(days=1):
+            current += 1
+        else:
+            current = 1
+        longest = max(longest, current)
+        previous = day
+    return longest
+
+
+def diary_stats_for_user(db: Session, user_id: int) -> dict[str, Any]:
+    today = current_logical_date()
+    diaries = list(
+        db.scalars(
+            select(Diary)
+            .where(Diary.user_id == user_id)
+            .order_by(Diary.logical_date.desc(), Diary.id.desc())
+        ).all()
+    )
+    month_prefix = today.strftime("%Y-%m")
+    parsed_days: set[date] = set()
+    month_moods: Counter[str] = Counter()
+    emotion_counts: Counter[str] = Counter()
+    tag_counts: Counter[str] = Counter()
+    month_counts: Counter[str] = Counter()
+    recent_month_keys = _recent_month_keys(today)
+    recent_month_set = set(recent_month_keys)
+    ai_count = 0
+    manual_count = 0
+    total_chars = 0
+
+    for diary in diaries:
+        total_chars += len(diary.content or "")
+        if diary.source == "manual":
+            manual_count += 1
+        else:
+            ai_count += 1
+        try:
+            parsed_day = date.fromisoformat(diary.logical_date)
+        except (TypeError, ValueError):
+            parsed_day = None
+        if parsed_day is not None:
+            parsed_days.add(parsed_day)
+            month_key = parsed_day.strftime("%Y-%m")
+            if month_key in recent_month_set:
+                month_counts[month_key] += 1
+        if diary.logical_date.startswith(month_prefix):
+            month_moods[str(diary.mood or "平静")] += 1
+
+        try:
+            emotions = json.loads(diary.emotion_keywords_json or "[]")
+        except json.JSONDecodeError:
+            emotions = []
+        if isinstance(emotions, list):
+            for emotion in emotions[:2]:
+                word = str(emotion or "").strip()[:20]
+                if word:
+                    emotion_counts[word] += 1
+
+        try:
+            tags = json.loads(diary.tags_json or "[]")
+        except json.JSONDecodeError:
+            tags = []
+        if isinstance(tags, list):
+            for tag in tags[:4]:
+                value = str(tag or "").strip()[:20]
+                if value:
+                    tag_counts[value] += 1
+
+    cursor = today if today in parsed_days else today - timedelta(days=1)
+    current_streak = 0
+    while cursor in parsed_days:
+        current_streak += 1
+        cursor -= timedelta(days=1)
+
+    month_days = {
+        day for day in parsed_days if day.strftime("%Y-%m") == month_prefix
+    }
+    return {
+        "total": len(diaries),
+        "this_month": month_counts.get(month_prefix, 0),
+        "month": month_prefix,
+        "month_days": len(month_days),
+        "ai_count": ai_count,
+        "manual_count": manual_count,
+        "active_days": len(parsed_days),
+        "current_streak": current_streak,
+        "longest_streak": _longest_streak(parsed_days),
+        "total_chars": total_chars,
+        "month_moods": [
+            {"mood": mood, "count": count}
+            for mood, count in sorted(
+                month_moods.items(), key=lambda item: (-item[1], item[0])
+            )
+        ],
+        "top_emotions": [
+            {"word": word, "count": count}
+            for word, count in emotion_counts.most_common(6)
+        ],
+        "top_tags": [
+            {"tag": tag, "count": count}
+            for tag, count in tag_counts.most_common(6)
+        ],
+        "recent_months": [
+            {"month": month_key, "count": month_counts[month_key]}
+            for month_key in recent_month_keys
+        ],
+    }
+
+
 def get_profile(db: Session, user: User) -> dict:
     today = current_logical_date()
     diary_count = int(
@@ -659,40 +824,12 @@ def get_profile(db: Session, user: User) -> dict:
             select(func.coalesce(func.sum(AiUsage.total_tokens), 0)).where(
                 AiUsage.user_id == user.id,
                 AiUsage.success.is_(True),
+                AiUsage.billing_source == "server",
             )
         )
         or 0
     )
-    memory_days = int(
-        db.scalar(
-            select(func.count(distinct(Diary.logical_date))).where(
-                Diary.user_id == user.id,
-                (
-                    (Diary.memory_summary != "")
-                    | (Diary.summary != "")
-                ),
-            )
-        )
-        or 0
-    )
-    memory_chars = int(
-        db.scalar(
-            select(
-                func.coalesce(
-                    func.sum(
-                        func.length(
-                            func.coalesce(
-                                func.nullif(Diary.memory_summary, ""),
-                                Diary.summary,
-                            )
-                        )
-                    ),
-                    0,
-                )
-            ).where(Diary.user_id == user.id)
-        )
-        or 0
-    )
+    memory = memory_stats_for_user(db, user.id)
 
     diary_days = set(
         db.scalars(select(Diary.logical_date).where(Diary.user_id == user.id)).all()
@@ -770,8 +907,7 @@ def get_profile(db: Session, user: User) -> dict:
             "total_tokens": total_tokens,
         },
         "memory": {
-            "days": memory_days,
-            "chars": memory_chars,
+            **memory,
         },
         "week_activity": activity,
         "latest_diary": (
@@ -785,8 +921,6 @@ def get_profile(db: Session, user: User) -> dict:
             else None
         ),
         "ai": {
-            "configured": settings.ai_key_configured,
-            "provider": "DeepSeek",
-            "model": settings.ai_chat_model,
+            **ai_config_summary(user),
         },
     }

@@ -13,6 +13,13 @@ from pydantic import (
     model_validator,
 )
 
+from .ai_config import (
+    AI_PROVIDER_PRESETS,
+    normalise_model_name,
+    normalise_provider_id,
+)
+from .persona_cards import PERSONA_NOTE_MAX_CHARS, PERSONA_PRESET_LABELS
+
 
 MAX_ATTACHMENTS = 3
 MAX_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024
@@ -234,9 +241,7 @@ class PersonaIn(BaseModel):
 
     name: str = Field(default="一页", min_length=1, max_length=12)
     preset: str = Field(default="warm", max_length=20)
-    note: str = Field(default="", max_length=200)
-    humor: int = Field(default=30, ge=0, le=100)
-    curiosity: int = Field(default=70, ge=0, le=100)
+    note: str = Field(default="", max_length=PERSONA_NOTE_MAX_CHARS)
     directness: int = Field(default=50, ge=0, le=100)
 
     @field_validator("name")
@@ -250,11 +255,79 @@ class PersonaIn(BaseModel):
     @field_validator("preset")
     @classmethod
     def validate_preset(cls, value: str) -> str:
-        allowed = {"warm", "clear", "light", "quiet", "custom"}
+        allowed = set(PERSONA_PRESET_LABELS)
         value = value.strip().lower()
         if value not in allowed:
             raise ValueError("未知的人格预设")
         return value
+
+
+class AIConfigIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    provider: str = Field(default="deepseek", max_length=32)
+    api_key: str = Field(default="", max_length=512)
+    base_url: str = Field(default="", max_length=500)
+    chat_model: str = Field(default="", max_length=120)
+    summary_model: str = Field(default="", max_length=120)
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, value: str) -> str:
+        return normalise_provider_id(value)
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            return ""
+        if len(value) < 8 or len(value) > 512:
+            raise ValueError("API Key 长度应在 8 到 512 个字符之间")
+        if any(char.isspace() for char in value):
+            raise ValueError("API Key 不能包含空白字符")
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url_shape(cls, value: str) -> str:
+        value = value.strip()
+        if value and not value.lower().startswith("https://"):
+            raise ValueError("Base URL 必须使用 HTTPS")
+        return value
+
+    @field_validator("chat_model")
+    @classmethod
+    def validate_chat_model(cls, value: str) -> str:
+        value = value.strip()
+        return normalise_model_name(value, field_label="聊天模型") if value else ""
+
+    @field_validator("summary_model")
+    @classmethod
+    def validate_summary_model(cls, value: str) -> str:
+        value = value.strip()
+        return normalise_model_name(value, field_label="总结模型") if value else ""
+
+    @model_validator(mode="after")
+    def apply_provider_defaults(self) -> AIConfigIn:
+        preset = AI_PROVIDER_PRESETS[self.provider]
+        if not self.base_url and preset["base_url"]:
+            self.base_url = str(preset["base_url"])
+        if not self.chat_model and preset["chat_model"]:
+            self.chat_model = str(preset["chat_model"])
+        if not self.summary_model:
+            self.summary_model = self.chat_model
+        if not self.base_url:
+            raise ValueError("请填写自定义接口的 Base URL")
+        if not self.chat_model:
+            raise ValueError("请填写聊天模型名称")
+        if not self.summary_model:
+            raise ValueError("请填写总结模型名称")
+        return self
+
+
+class AIConfigTestIn(AIConfigIn):
+    pass
 
 
 class RefreshProfileIn(BaseModel):

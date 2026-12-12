@@ -10,8 +10,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
+from .ai_config import ai_config_summary
 from .config import APP_VERSION, settings
 from .database import get_db
+from .memory import get_memory_book, memory_book_api_dict
 from .models import AiUsage, ChatMessage, Diary, User
 from .schemas import AdminLoginIn, UserQuotaIn, UserStatusIn
 from .security import create_admin_token, require_admin
@@ -82,7 +84,11 @@ def _usage_totals_by_user(
             func.coalesce(func.sum(AiUsage.total_tokens), 0),
             func.max(AiUsage.created_at),
         )
-        .where(AiUsage.user_id.in_(user_ids), AiUsage.success.is_(True))
+        .where(
+            AiUsage.user_id.in_(user_ids),
+            AiUsage.success.is_(True),
+            AiUsage.billing_source == "server",
+        )
         .group_by(AiUsage.user_id)
     ).all()
     return (
@@ -96,12 +102,37 @@ def _usage_totals_by_user(
     )
 
 
+def _user_key_totals_by_user(
+    db: Session, user_ids: list[int]
+) -> tuple[dict[int, int], dict[int, int]]:
+    if not user_ids:
+        return {}, {}
+    rows = db.execute(
+        select(
+            AiUsage.user_id,
+            func.count(AiUsage.id),
+            func.coalesce(func.sum(AiUsage.total_tokens), 0),
+        )
+        .where(
+            AiUsage.user_id.in_(user_ids),
+            AiUsage.success.is_(True),
+            AiUsage.billing_source == "user",
+        )
+        .group_by(AiUsage.user_id)
+    ).all()
+    return (
+        {int(user_id): int(calls or 0) for user_id, calls, _ in rows},
+        {int(user_id): int(tokens or 0) for user_id, _, tokens in rows},
+    )
+
+
 def _quota_used_for_user(db: Session, user_id: int) -> int:
     return int(
         db.scalar(
             select(func.coalesce(func.sum(AiUsage.total_tokens), 0)).where(
                 AiUsage.user_id == user_id,
                 AiUsage.success.is_(True),
+                AiUsage.billing_source == "server",
             )
         )
         or 0
@@ -135,7 +166,10 @@ def admin_stats(
     total_messages = int(db.scalar(select(func.count(ChatMessage.id))) or 0)
     ai_calls_today = int(
         db.scalar(
-            select(func.count(AiUsage.id)).where(AiUsage.created_at >= day_start_utc)
+            select(func.count(AiUsage.id)).where(
+                AiUsage.created_at >= day_start_utc,
+                AiUsage.billing_source == "server",
+            )
         )
         or 0
     )
@@ -144,6 +178,7 @@ def admin_stats(
             select(func.coalesce(func.sum(AiUsage.total_tokens), 0)).where(
                 AiUsage.created_at >= month_start_utc,
                 AiUsage.success.is_(True),
+                AiUsage.billing_source == "server",
             )
         )
         or 0
@@ -156,6 +191,7 @@ def admin_stats(
             select(func.coalesce(func.sum(AiUsage.total_tokens), 0)).where(
                 AiUsage.user_id.is_not(None),
                 AiUsage.success.is_(True),
+                AiUsage.billing_source == "server",
             )
         )
         or 0
@@ -166,6 +202,26 @@ def admin_stats(
                 AiUsage.success.is_(False),
                 AiUsage.created_at >= datetime.now(timezone.utc).replace(tzinfo=None)
                 - timedelta(hours=24),
+            )
+        )
+        or 0
+    )
+    user_key_calls_this_month = int(
+        db.scalar(
+            select(func.count(AiUsage.id)).where(
+                AiUsage.created_at >= month_start_utc,
+                AiUsage.success.is_(True),
+                AiUsage.billing_source == "user",
+            )
+        )
+        or 0
+    )
+    user_key_tokens_this_month = int(
+        db.scalar(
+            select(func.coalesce(func.sum(AiUsage.total_tokens), 0)).where(
+                AiUsage.created_at >= month_start_utc,
+                AiUsage.success.is_(True),
+                AiUsage.billing_source == "user",
             )
         )
         or 0
@@ -220,6 +276,8 @@ def admin_stats(
             "quota_used_tokens": quota_used_tokens,
             "quota_remaining_tokens": max(0, quota_total_tokens - quota_used_tokens),
             "ai_errors_24h": ai_errors_24h,
+            "user_key_calls_this_month": user_key_calls_this_month,
+            "user_key_tokens_this_month": user_key_tokens_this_month,
             "database_size": _db_file_size(),
         },
         "daily_activity": daily_activity,
@@ -321,6 +379,7 @@ def admin_users(
                 last_active[uid] = last_created
 
     ai_call_counts, used_tokens, last_ai_at = _usage_totals_by_user(db, user_ids)
+    user_key_calls, user_key_tokens = _user_key_totals_by_user(db, user_ids)
 
     items = []
     for user in users:
@@ -349,6 +408,9 @@ def admin_users(
                     assistant_message_counts.get(user.id) or 0
                 ),
                 "ai_call_count": int(ai_call_counts.get(user.id) or 0),
+                "user_key_ai_call_count": int(user_key_calls.get(user.id) or 0),
+                "user_key_total_tokens": int(user_key_tokens.get(user.id) or 0),
+                "ai_access": ai_config_summary(user),
                 "quota": quota_values(user.ai_quota_tokens, used),
                 "last_active_at": iso_utc(last_active_at),
             }
@@ -389,6 +451,27 @@ def admin_user_detail(
             select(func.count(AiUsage.id)).where(
                 AiUsage.user_id == user_id,
                 AiUsage.success.is_(True),
+                AiUsage.billing_source == "server",
+            )
+        )
+        or 0
+    )
+    user_key_ai_call_count = int(
+        db.scalar(
+            select(func.count(AiUsage.id)).where(
+                AiUsage.user_id == user_id,
+                AiUsage.success.is_(True),
+                AiUsage.billing_source == "user",
+            )
+        )
+        or 0
+    )
+    user_key_total_tokens = int(
+        db.scalar(
+            select(func.coalesce(func.sum(AiUsage.total_tokens), 0)).where(
+                AiUsage.user_id == user_id,
+                AiUsage.success.is_(True),
+                AiUsage.billing_source == "user",
             )
         )
         or 0
@@ -484,17 +567,39 @@ def admin_user_detail(
             .order_by(func.sum(AiUsage.total_tokens).desc())
         ).all()
     ]
+    usage_by_billing_source = [
+        {
+            "billing_source": billing_source,
+            "calls": int(calls or 0),
+            "total_tokens": int(total_tokens or 0),
+        }
+        for billing_source, calls, total_tokens in db.execute(
+            select(
+                AiUsage.billing_source,
+                func.count(AiUsage.id),
+                func.coalesce(func.sum(AiUsage.total_tokens), 0),
+            )
+            .where(AiUsage.user_id == user_id, AiUsage.success.is_(True))
+            .group_by(AiUsage.billing_source)
+        ).all()
+    ]
     user_item = user_to_dict(user)
     user_item.update(
         {
             "is_active": user.is_active,
             "persona": persona_for_user(user),
+            "ai_access": ai_config_summary(user),
         }
     )
     total_messages = sum(message_counts.values())
     total_diaries = sum(diary_counts.values())
+    memory_row = get_memory_book(db, user_id)
     return {
         "user": user_item,
+        "memory_book": memory_book_api_dict(
+            memory_row,
+            diary_days=len(diary_days),
+        ),
         "quota": quota_values(user.ai_quota_tokens, used_tokens),
         "stats": {
             "diary_count": total_diaries,
@@ -509,10 +614,13 @@ def admin_user_detail(
             "memory_chars": memory_chars,
             "total_tokens": used_tokens,
             "ai_call_count": ai_call_count,
+            "user_key_ai_call_count": user_key_ai_call_count,
+            "user_key_total_tokens": user_key_total_tokens,
             "ai_error_count": ai_error_count,
             "last_active_at": iso_utc(last_active_at),
         },
         "usage_by_operation": usage_by_operation,
+        "usage_by_billing_source": usage_by_billing_source,
     }
 
 
@@ -588,6 +696,8 @@ def admin_user_diaries(
             | (func.lower(Diary.content).like(needle))
             | (func.lower(Diary.summary).like(needle))
             | (func.lower(Diary.memory_summary).like(needle))
+            | (func.lower(Diary.emotion_keywords_json).like(needle))
+            | (func.lower(Diary.memo).like(needle))
         )
     if source:
         filters.append(Diary.source == source)
@@ -634,6 +744,7 @@ def admin_user_usage(
                 "id": item.id,
                 "operation": item.operation,
                 "model": item.model,
+                "billing_source": item.billing_source,
                 "prompt_tokens": item.prompt_tokens,
                 "completion_tokens": item.completion_tokens,
                 "total_tokens": item.total_tokens,

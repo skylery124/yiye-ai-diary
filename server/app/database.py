@@ -69,9 +69,25 @@ def run_schema_migrations() -> None:
         "users": {
             "persona_json": "TEXT NOT NULL DEFAULT '{}'",
             "ai_quota_tokens": "INTEGER NOT NULL DEFAULT 100000",
+            "ai_provider": "VARCHAR(32) NOT NULL DEFAULT ''",
+            "ai_base_url": "VARCHAR(500) NOT NULL DEFAULT ''",
+            "ai_api_key_encrypted": "TEXT NOT NULL DEFAULT ''",
+            "ai_chat_model": "VARCHAR(120) NOT NULL DEFAULT ''",
+            "ai_summary_model": "VARCHAR(120) NOT NULL DEFAULT ''",
+            "ai_last_test_at": "DATETIME",
+            "ai_last_test_ok": "BOOLEAN",
+            "ai_last_test_message": "VARCHAR(300) NOT NULL DEFAULT ''",
+            "ai_config_updated_at": "DATETIME",
         },
         "chat_messages": {
             "attachments_json": "TEXT NOT NULL DEFAULT '[]'",
+        },
+        "diary_entries": {
+            "memo": "TEXT NOT NULL DEFAULT ''",
+            "emotion_keywords_json": "TEXT NOT NULL DEFAULT '[]'",
+        },
+        "ai_usage": {
+            "billing_source": "VARCHAR(16) NOT NULL DEFAULT 'server'",
         },
     }
 
@@ -104,9 +120,11 @@ def run_schema_migrations() -> None:
             memory = "memory_summary" if "memory_summary" in legacy_columns else "''"
             result = connection.exec_driver_sql(
                 "INSERT INTO diary_entries (id, user_id, logical_date, title, content, summary, "
-                "memory_summary, mood, tags_json, source, ai_model, created_at, updated_at) "
+                "memory_summary, memo, emotion_keywords_json, mood, tags_json, source, "
+                "ai_model, created_at, updated_at) "
                 "SELECT id, user_id, logical_date, title, content, summary, "
-                f"{memory}, mood, tags_json, source, ai_model, created_at, updated_at FROM diaries"
+                f"{memory}, '', '[]', mood, tags_json, source, ai_model, created_at, "
+                "updated_at FROM diaries"
             )
             connection.exec_driver_sql("PRAGMA user_version = 1")
             logger.info("schema migration copied %s legacy diaries", result.rowcount)

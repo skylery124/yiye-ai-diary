@@ -9,9 +9,7 @@ const DEFAULT_PERSONA = {
   name: "一页",
   preset: "warm",
   preset_label: "温柔陪伴",
-  note: "温柔、清醒、会主动追问细节，不机械安慰",
-  humor: 30,
-  curiosity: 70,
+  note: "温柔、清醒，会接住情绪，也能一起想办法",
   directness: 50,
 };
 const PERSONA_LABELS = {
@@ -19,8 +17,16 @@ const PERSONA_LABELS = {
   clear: "清醒知心",
   light: "轻快朋友",
   quiet: "沉静诗人",
+  classical: "温柔古风",
+  sharp: "毒舌损友",
+  steady: "靠谱前辈",
+  sunny: "元气搭子",
+  catlike: "猫系搭子",
+  maker: "脑洞搭子",
+  radio: "深夜电台",
   custom: "自定义",
 };
+const PERSONA_NOTE_LIMIT = 4000;
 const MOOD_CLASSES = {
   开心: "mood-joy",
   平静: "mood-calm",
@@ -30,6 +36,43 @@ const MOOD_CLASSES = {
   专注: "mood-focus",
   松弛: "mood-relaxed",
 };
+const AI_PROVIDER_FALLBACKS = [
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    base_url: "https://api.deepseek.com/v1",
+    chat_model: "deepseek-chat",
+    summary_model: "deepseek-chat",
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    base_url: "https://api.openai.com/v1",
+    chat_model: "gpt-4.1-mini",
+    summary_model: "gpt-4.1-mini",
+  },
+  {
+    id: "qwen",
+    label: "通义千问",
+    base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    chat_model: "qwen-plus",
+    summary_model: "qwen-plus",
+  },
+  {
+    id: "moonshot",
+    label: "Moonshot",
+    base_url: "https://api.moonshot.cn/v1",
+    chat_model: "moonshot-v1-8k",
+    summary_model: "moonshot-v1-8k",
+  },
+  {
+    id: "custom",
+    label: "自定义兼容接口",
+    base_url: "",
+    chat_model: "",
+    summary_model: "",
+  },
+];
 const WEEKDAYS = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
 const WEEKDAY_SHORT = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -53,6 +96,8 @@ const state = {
     month: null,
     events: new Map(),
   },
+  diaryStats: null,
+  diaryStatsLoading: false,
   selectedDate: null,
   search: {
     query: "",
@@ -69,6 +114,11 @@ const state = {
     requestId: 0,
   },
   profile: null,
+  aiConfig: {
+    providers: [],
+    status: null,
+    loading: false,
+  },
   activeSheet: null,
   confirmAction: null,
   editorDate: null,
@@ -136,10 +186,14 @@ const els = {
   calendarNext: document.querySelector("#calendarNext"),
   calendarReset: document.querySelector("#calendarReset"),
   diaryTodayLabel: document.querySelector("#diaryTodayLabel"),
+  openDiarySearch: document.querySelector("#openDiarySearch"),
   diarySearchForm: document.querySelector("#diarySearchForm"),
   diarySearchInput: document.querySelector("#diarySearchInput"),
   diarySearchClear: document.querySelector("#diarySearchClear"),
-  selectedDay: document.querySelector("#selectedDay"),
+  diarySearchPage: document.querySelector("#diarySearchPage"),
+  diarySearchResults: document.querySelector("#diarySearchResults"),
+  diarySearchBack: document.querySelector("#diarySearchBack"),
+  diaryStats: document.querySelector("#diaryStats"),
   profileContent: document.querySelector("#profileContent"),
   sheetBackdrop: document.querySelector("#sheetBackdrop"),
   sheets: [...document.querySelectorAll(".sheet")],
@@ -163,11 +217,26 @@ const els = {
   personaForm: document.querySelector("#personaForm"),
   personaName: document.querySelector("#personaName"),
   personaNote: document.querySelector("#personaNote"),
+  personaNoteLabel: document.querySelector("#personaNoteLabel"),
+  personaNoteCount: document.querySelector("#personaNoteCount"),
+  personaNoteHelp: document.querySelector("#personaNoteHelp"),
   personaPresets: document.querySelector("#personaPresets"),
-  personaHumor: document.querySelector("#personaHumor"),
-  personaCuriosity: document.querySelector("#personaCuriosity"),
   personaDirectness: document.querySelector("#personaDirectness"),
   personaSaveButton: document.querySelector("#personaSaveButton"),
+  aiSheet: document.querySelector("#aiSheet"),
+  aiForm: document.querySelector("#aiForm"),
+  aiProvider: document.querySelector("#aiProvider"),
+  aiApiKey: document.querySelector("#aiApiKey"),
+  aiKeyHint: document.querySelector("#aiKeyHint"),
+  aiKeyToggle: document.querySelector("#aiKeyToggle"),
+  aiBaseUrl: document.querySelector("#aiBaseUrl"),
+  aiChatModel: document.querySelector("#aiChatModel"),
+  aiSummaryModel: document.querySelector("#aiSummaryModel"),
+  aiSaveButton: document.querySelector("#aiSaveButton"),
+  aiTestButton: document.querySelector("#aiTestButton"),
+  aiResetButton: document.querySelector("#aiResetButton"),
+  aiTestResult: document.querySelector("#aiTestResult"),
+  aiConnectionStatus: document.querySelector("#aiConnectionStatus"),
   organizerPage: document.querySelector("#organizerPage"),
   organizerBack: document.querySelector("#organizerBack"),
   organizerDate: document.querySelector("#organizerDate"),
@@ -178,6 +247,8 @@ const els = {
   organizerWrite: document.querySelector("#organizerWrite"),
   historySheet: document.querySelector("#historySheet"),
   historyBody: document.querySelector("#historyBody"),
+  memorySheet: document.querySelector("#memorySheet"),
+  memoryBookBody: document.querySelector("#memoryBookBody"),
   transcriptSheet: document.querySelector("#transcriptSheet"),
   transcriptTitle: document.querySelector("#transcriptTitle"),
   transcriptBody: document.querySelector("#transcriptBody"),
@@ -228,9 +299,7 @@ function normalisePersonaClient(value) {
     name: String(source.name || DEFAULT_PERSONA.name).trim().slice(0, 12) || "一页",
     preset,
     preset_label: source.preset_label || PERSONA_LABELS[preset],
-    note: String(source.note || "").trim().slice(0, 200),
-    humor: clampPercent(source.humor, DEFAULT_PERSONA.humor),
-    curiosity: clampPercent(source.curiosity, DEFAULT_PERSONA.curiosity),
+    note: String(source.note || "").trim().slice(0, PERSONA_NOTE_LIMIT),
     directness: clampPercent(source.directness, DEFAULT_PERSONA.directness),
   };
 }
@@ -444,8 +513,9 @@ function forceSignOut(message) {
   state.time = null;
   state.chat = { date: null, messages: [], diary: null };
   state.calendar = { year: null, month: null, events: new Map() };
+  state.diaryStats = null;
+  state.diaryStatsLoading = false;
   state.selectedDate = null;
-  els.selectedDay.hidden = true;
   state.search = {
     query: "",
     results: [],
@@ -455,7 +525,9 @@ function forceSignOut(message) {
     timer: null,
   };
   if (els.diarySearchInput) els.diarySearchInput.value = "";
+  if (els.diarySearchResults) els.diarySearchResults.innerHTML = "";
   state.profile = null;
+  state.aiConfig = { providers: [], status: null, loading: false };
   state.draftAttachments = [];
   state.organizer = {
     date: null,
@@ -632,19 +704,72 @@ function messageAttachmentsHtml(attachments) {
   `;
 }
 
+function expandLongAssistantParagraph(text) {
+  if (text.length <= 80) return [text];
+  const sentences = text
+    .match(/[^。！？!?…\n]+[。！？!?…]*/g)
+    ?.map((part) => part.trim())
+    .filter(Boolean);
+  if (!sentences || sentences.length <= 1) return [text];
+
+  const chunks = [];
+  let current = "";
+  sentences.forEach((sentence) => {
+    if (current && current.length + sentence.length > 80) {
+      chunks.push(current.trim());
+      current = sentence;
+    } else {
+      current += sentence;
+    }
+  });
+  if (current.trim()) chunks.push(current.trim());
+  return chunks.length > 1 ? chunks : [text];
+}
+
+function splitAssistantMessage(content) {
+  const text = String(content || "").trim();
+  if (!text) return [];
+  const paragraphs = text
+    .split(/\n\s*\n+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (paragraphs.length > 1) {
+    const expanded = [];
+    paragraphs.forEach((paragraph) => {
+      expanded.push(...expandLongAssistantParagraph(paragraph));
+    });
+    return expanded;
+  }
+  const lines = text
+    .split(/\n+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (lines.length > 1 && lines.every((line) => line.length <= 80)) {
+    return lines;
+  }
+  return expandLongAssistantParagraph(text);
+}
+
 function messageRowHtml(message) {
   const role = message.role === "assistant" ? "assistant" : "user";
   const content = escapeHtml(message.content || "");
   const time = formatMessageTime(message.created_at);
   const attachments = messageAttachmentsHtml(message.attachments);
   if (role === "assistant") {
+    const segments = splitAssistantMessage(message.content);
+    const bubbles = (segments.length ? segments : [message.content || ""])
+      .map(
+        (segment) =>
+          `<div class="bubble bubble-ai"><p>${escapeHtml(segment)}</p></div>`
+      )
+      .join("");
     return `
       <div class="message-row assistant">
         <span class="ai-mark">
           <svg class="icon" aria-hidden="true"><use href="#i-leaf"></use></svg>
         </span>
         <div class="message-stack">
-          <div class="bubble bubble-ai"><p>${content}</p></div>
+          <div class="message-bubbles">${bubbles}</div>
           ${time ? `<span class="message-time">${time}</span>` : ""}
         </div>
       </div>
@@ -678,6 +803,10 @@ function typingRowHtml() {
 
 function diarySummaryHtml(diary) {
   if (!diary) return "";
+  const emotions = Array.isArray(diary.emotion_keywords)
+    ? diary.emotion_keywords.filter(Boolean).slice(0, 2)
+    : [];
+  const meta = [diary.mood, ...emotions].filter(Boolean).join(" · ");
   return `
     <button class="chat-summary-card" type="button" data-open-diary="${escapeHtml(diary.date)}">
       <span class="summary-seal">
@@ -685,7 +814,7 @@ function diarySummaryHtml(diary) {
       </span>
       <span class="summary-copy">
         <strong>查看当天日记</strong>
-        <span>${escapeHtml(diary.title)} · ${escapeHtml(diary.mood)}</span>
+        <span>${escapeHtml(diary.title)}${meta ? ` · ${escapeHtml(meta)}` : ""}</span>
       </span>
       <svg class="icon summary-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
     </button>
@@ -1145,6 +1274,144 @@ async function loadDiaryPage(options = {}) {
     renderCalendar();
     renderSearchState();
   }
+  await loadDiaryStats(options.refresh);
+}
+
+async function loadDiaryStats(force = false) {
+  if (state.diaryStats && !force) {
+    renderDiaryStats();
+    return;
+  }
+  if (state.diaryStatsLoading) return;
+  state.diaryStatsLoading = true;
+  if (els.diaryStats) {
+    els.diaryStats.innerHTML =
+      '<div class="diary-stats-loading"><span></span>正在整理这些天的痕迹…</div>';
+  }
+  try {
+    state.diaryStats = await request("/diaries/stats");
+    renderDiaryStats();
+  } catch (error) {
+    if (error.status !== 401 && els.diaryStats) {
+      els.diaryStats.innerHTML = `
+        <div class="diary-stats-error">
+          <span>统计暂时没有整理出来</span>
+          <button class="small-button" type="button" data-retry-diary-stats>再试一次</button>
+        </div>
+      `;
+    }
+  } finally {
+    state.diaryStatsLoading = false;
+  }
+}
+
+function renderDiaryStats() {
+  if (!els.diaryStats || !state.diaryStats) return;
+  const stats = state.diaryStats;
+  const monthMoods = Array.isArray(stats.month_moods) ? stats.month_moods : [];
+  const topEmotions = Array.isArray(stats.top_emotions) ? stats.top_emotions : [];
+  const topTags = Array.isArray(stats.top_tags) ? stats.top_tags : [];
+  const recentMonths = Array.isArray(stats.recent_months) ? stats.recent_months : [];
+  const moodTotal = monthMoods.reduce((total, item) => total + Number(item.count || 0), 0);
+  const dominantMood = monthMoods[0]?.mood || "还没有";
+  const monthLabel = String(stats.month || "").replace("-", ".");
+  const maxMonthCount = Math.max(1, ...recentMonths.map((item) => Number(item.count || 0)));
+  const moodSegments = monthMoods
+    .map((item) => {
+      const width = moodTotal ? (Number(item.count || 0) / moodTotal) * 100 : 0;
+      return `<i class="${moodClass(item.mood)}" style="width:${width}%"></i>`;
+    })
+    .join("");
+  const moodLegend = monthMoods
+    .slice(0, 3)
+    .map(
+      (item) =>
+        `<span><i class="${moodClass(item.mood)}"></i>${escapeHtml(item.mood)} ${formatNumber(item.count)}</span>`
+    )
+    .join("");
+  const topicWords = [
+    ...topEmotions.map((item) => ({ word: item.word, count: item.count })),
+    ...topTags.map((item) => ({ word: item.tag, count: item.count })),
+  ]
+    .slice(0, 6)
+    .map((item) => `<span>${escapeHtml(item.word)}</span>`)
+    .join("");
+
+  els.diaryStats.innerHTML = `
+    <div class="diary-stats-heading">
+      <div>
+        <p class="eyebrow">YOUR DAYS, IN NUMBERS</p>
+        <h2>日记里的这些天</h2>
+      </div>
+      <span>${monthLabel || "本月"}</span>
+    </div>
+    <div class="diary-stat-grid">
+      <article class="diary-stat-card diary-stat-card--book">
+        <span class="diary-stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg></span>
+        <div>
+          <strong>${formatNumber(stats.total || 0)}</strong>
+          <small>全部日记</small>
+        </div>
+        <em>本月 +${formatNumber(stats.this_month || 0)}</em>
+      </article>
+      <article class="diary-stat-card diary-stat-card--flame">
+        <span class="diary-stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-flame"></use></svg></span>
+        <div>
+          <strong>${formatNumber(stats.current_streak || 0)}</strong>
+          <small>连续记录</small>
+        </div>
+        <em>最长 ${formatNumber(stats.longest_streak || 0)} 天</em>
+      </article>
+      <article class="diary-stat-card diary-stat-card--feather">
+        <span class="diary-stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-feather"></use></svg></span>
+        <div>
+          <strong>${formatCompact(stats.total_chars || 0)}</strong>
+          <small>累计字数</small>
+        </div>
+        <em>${formatNumber(stats.active_days || 0)} 个记录日</em>
+      </article>
+      <article class="diary-stat-card diary-stat-card--mood">
+        <span class="diary-stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg></span>
+        <div>
+          <strong>${escapeHtml(dominantMood)}</strong>
+          <small>本月高频心情</small>
+        </div>
+        <em>${formatNumber(stats.ai_count || 0)} AI / ${formatNumber(stats.manual_count || 0)} 手写</em>
+      </article>
+    </div>
+    <div class="diary-mood-summary">
+      <div class="diary-mood-head">
+        <span>本月心情分布</span>
+        <small>${moodTotal ? `共 ${formatNumber(moodTotal)} 篇` : "还没有记录"}</small>
+      </div>
+      <div class="diary-mood-strip">${moodSegments || '<i class="is-empty"></i>'}</div>
+      <div class="diary-mood-legend">${moodLegend || "<span>写下这一页后，这里会慢慢有颜色</span>"}</div>
+    </div>
+    <div class="diary-stats-lower">
+      <div class="diary-month-trend">
+        <div class="diary-mood-head"><span>近半年</span><small>篇数</small></div>
+        <div class="diary-trend-bars">
+          ${
+            recentMonths.length
+              ? recentMonths
+                  .map(
+                    (item) => `
+                      <span title="${escapeHtml(item.month)}：${formatNumber(item.count || 0)} 篇">
+                        <i style="height:${Math.max(8, (Number(item.count || 0) / maxMonthCount) * 100)}%"></i>
+                        <small>${escapeHtml(String(item.month || "").slice(5))}</small>
+                      </span>`
+                  )
+                  .join("")
+              : "<small>还没有趋势</small>"
+          }
+        </div>
+      </div>
+      <div class="diary-topic-cloud">
+        <div class="diary-mood-head"><span>常出现的词</span><small>情绪与主题</small></div>
+        <div>${topicWords || "<small>开始记录后会自动出现</small>"}</div>
+      </div>
+    </div>
+  `;
 }
 
 function updateDiarySearchClear() {
@@ -1152,11 +1419,30 @@ function updateDiarySearchClear() {
   els.diarySearchClear.hidden = !els.diarySearchInput.value.trim();
 }
 
+function renderSearchIdle() {
+  if (!els.diarySearchResults) return;
+  els.diarySearchResults.innerHTML = `
+    <div class="search-page-empty">
+      <span class="search-page-mark">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+      </span>
+      <h2>从旧日里，找一句话</h2>
+      <p>标题、正文、摘要、标签、情绪词和碎碎念都可以搜。记不清原话也没关系，记得一个名字、一家店就够了。</p>
+      <div class="search-hints" aria-label="搜索示例">
+        <button type="button" data-search-suggestion="开心">开心</button>
+        <button type="button" data-search-suggestion="疲惫">疲惫</button>
+        <button type="button" data-search-suggestion="同事">同事</button>
+        <button type="button" data-search-suggestion="周末">周末</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderSearchState() {
   const { query, results, loading, error } = state.search;
-  els.selectedDay.hidden = !query;
+  if (!els.diarySearchResults) return;
   if (!query) {
-    els.selectedDay.innerHTML = "";
+    renderSearchIdle();
     return;
   }
 
@@ -1192,7 +1478,11 @@ function renderSearchState() {
             (item) => `
               <button class="search-result" type="button" data-entry-id="${Number(item.id)}" data-entry-date="${escapeHtml(item.date)}">
                 <span class="search-result-top">
-                  <time>${formatShortDate(item.date)} · ${escapeHtml(item.mood)}</time>
+                  <time>${formatShortDate(item.date)} · ${escapeHtml(item.mood)}${
+                    item.emotion_keywords?.length
+                      ? ` · ${item.emotion_keywords.map((word) => escapeHtml(word)).join(" · ")}`
+                      : ""
+                  }</time>
                   <span class="source-label">${item.source === "manual" ? "手写" : "AI 整理"}</span>
                 </span>
                 <h3>${escapeHtml(item.title)}</h3>
@@ -1205,7 +1495,7 @@ function renderSearchState() {
     `;
   }
 
-  els.selectedDay.innerHTML = content;
+  els.diarySearchResults.innerHTML = content;
 }
 
 async function performDiarySearch(query, requestId) {
@@ -1264,6 +1554,14 @@ function clearDiarySearch() {
   els.diarySearchInput.value = "";
   updateDiarySearchClear();
   renderSearchState();
+}
+
+function openDiarySearch() {
+  openSubpage("search");
+  renderSearchState();
+  requestAnimationFrame(() => {
+    els.diarySearchInput?.focus();
+  });
 }
 
 function selectCalendarDay(date) {
@@ -1398,10 +1696,20 @@ function renderDiaryDetail(diary) {
   els.diaryDetailTitle.textContent = formatLongDate(diary.date);
   const memoryText = (diary.memory_summary || diary.summary || "").trim();
   const memoryIsAi = Boolean(diary.memory_summary);
+  const emotionKeywords = Array.isArray(diary.emotion_keywords)
+    ? diary.emotion_keywords.filter(Boolean)
+    : [];
   els.diaryDetailBody.innerHTML = `
     <h2 class="diary-detail-title">${escapeHtml(diary.title)}</h2>
     <div class="diary-detail-meta">
       <span class="detail-mood">${escapeHtml(diary.mood)}</span>
+      ${
+        emotionKeywords.length
+          ? `<span class="detail-emotions">${emotionKeywords
+              .map((word) => `<span>${escapeHtml(word)}</span>`)
+              .join("")}</span>`
+          : ""
+      }
       <span class="detail-meta-text">${diary.source === "manual" ? "手写日记" : "由你的记录整理"}</span>
     </div>
     <div class="detail-illustration" aria-hidden="true"></div>
@@ -1411,6 +1719,16 @@ function renderDiaryDetail(diary) {
         .map((paragraph) => `<p>${paragraph}</p>`)
         .join("")}
     </div>
+    ${
+      diary.memo
+        ? `
+          <section class="diary-memo">
+            <span class="diary-memo-label">碎碎念 / 备忘</span>
+            <p>${escapeHtml(diary.memo)}</p>
+          </section>
+        `
+        : ""
+    }
     ${
       diary.tags?.length
         ? `<div class="detail-tags">${diary.tags
@@ -1467,6 +1785,11 @@ function activateSubpage(name) {
     "aria-hidden",
     name === "organizer" ? "false" : "true"
   );
+  els.diarySearchPage.classList.toggle("is-open", name === "search");
+  els.diarySearchPage.setAttribute(
+    "aria-hidden",
+    name === "search" ? "false" : "true"
+  );
 }
 
 function closeSubpageVisual() {
@@ -1475,6 +1798,8 @@ function closeSubpageVisual() {
   els.writerPage.setAttribute("aria-hidden", "true");
   els.organizerPage.classList.remove("is-open");
   els.organizerPage.setAttribute("aria-hidden", "true");
+  els.diarySearchPage.classList.remove("is-open");
+  els.diarySearchPage.setAttribute("aria-hidden", "true");
 }
 
 function openSubpage(name) {
@@ -1503,6 +1828,10 @@ function handleAppBack() {
   }
   if (state.activeSheet) {
     closeAllSheets();
+    return true;
+  }
+  if (state.detail.open && state.subpage === "search") {
+    requestCloseDiaryDetail();
     return true;
   }
   if (state.subpage) {
@@ -1734,6 +2063,7 @@ async function generateDiary(date) {
 }
 
 async function refreshDataAfterDiaryChange(date, options = {}) {
+  state.diaryStats = null;
   if (state.time) {
     const [year, month] = date.split("-").map(Number);
     if (
@@ -1747,6 +2077,9 @@ async function refreshDataAfterDiaryChange(date, options = {}) {
         selectDate: options.openDate || state.selectedDate,
       });
     }
+  }
+  if (state.currentPage === "diary") {
+    await loadDiaryStats(true);
   }
   if (state.currentPage === "chat" || state.chat.date === date) {
     await loadChat({ silent: true });
@@ -2047,6 +2380,7 @@ async function loadProfile(force = false) {
   try {
     state.profile = await request("/profile");
     state.persona = normalisePersonaClient(state.profile.persona);
+    state.profile.ai = normaliseAIStatus(state.profile.ai);
     renderProfile();
   } catch (error) {
     if (error.status !== 401) {
@@ -2078,7 +2412,28 @@ function renderProfile() {
   const activity = profile.week_activity || [];
   const latest = profile.latest_diary;
   const persona = normalisePersonaClient(profile.persona);
+  const ai = normaliseAIStatus(profile.ai);
   const memory = profile.memory || { days: 0, chars: 0 };
+  const memoryChars = Number(memory.book_chars ?? memory.chars ?? 0);
+  const rememberedDays = Number(
+    memory.book_source_days ?? memory.days ?? 0
+  );
+  const memoryLabel = memory.has_book
+    ? `记忆本 ${formatNumber(memoryChars)} 字 · 日记 ${formatNumber(rememberedDays)} 天`
+    : memory.days
+      ? `${formatNumber(memory.days)} 天日记待整理 · 记忆本正在形成`
+      : "写下第一篇 AI 日记后，会慢慢形成记忆";
+  const memoryEntry =
+    CONFIG.showMemoryBook === false
+      ? `<span class="persona-memory-note">
+          <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+          ${memoryLabel}
+        </span>`
+      : `<button class="persona-memory-note" type="button" data-open-memory>
+          <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+          <span>${memoryLabel}</span>
+          <svg class="icon memory-note-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+        </button>`;
 
   els.profileContent.innerHTML = `
     <div class="profile-hero">
@@ -2098,11 +2453,8 @@ function renderProfile() {
       <div class="persona-card-copy">
         <p class="eyebrow">AI COMPANION</p>
         <h2>${escapeHtml(persona.name)}</h2>
-        <p>${escapeHtml(persona.preset_label)} · ${escapeHtml(persona.note || "还没有写下性格描述")}</p>
-        <span class="persona-memory-note">
-          <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
-          ${memory.days ? `已记住 ${formatNumber(memory.days)} 天的重点 · ${formatNumber(memory.chars)} 字` : "写下第一篇 AI 日记后，会慢慢形成记忆"}
-        </span>
+        <p>${escapeHtml(persona.preset_label)} · ${escapeHtml(textExcerpt(persona.note, 80) || "还没有写下性格描述")}</p>
+        ${memoryEntry}
       </div>
       <button class="persona-card-action" type="button" data-open-persona>调整</button>
     </section>
@@ -2149,20 +2501,33 @@ function renderProfile() {
       </div>
     </section>
 
-    <section class="ai-card">
+    <button class="ai-card" type="button" data-open-ai>
       <span class="ai-card-icon">
-        <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+        <svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>
       </span>
       <span class="ai-card-copy">
-        <strong>${escapeHtml(profile.ai.provider)} · ${escapeHtml(profile.ai.model)}</strong>
-        <span>由服务端安全连接，API Key 不会进入手机</span>
+        <strong>${
+          ai.source === "user"
+            ? `我的 ${escapeHtml(ai.provider)} · ${escapeHtml(ai.model)}`
+            : `${escapeHtml(ai.provider || "AI")} · ${escapeHtml(ai.model || "尚未配置")}`
+        }</strong>
+        <span>${
+          ai.source === "user"
+            ? `${escapeHtml(ai.key_hint || "API Key 已加密保存")} · 使用你自己的额度`
+            : ai.configured
+              ? "由服务端安全连接，也可以接入自己的 API Key"
+              : "点这里接入 DeepSeek、OpenAI 或其他兼容服务"
+        }</span>
       </span>
-      <span class="ai-status">${profile.ai.configured ? "已连接" : "待配置"}</span>
-    </section>
+      <span class="ai-card-tail">
+        <span class="ai-status">${ai.source === "user" ? "我的 AI" : ai.configured ? "服务端" : "待配置"}</span>
+        <svg class="icon" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+      </span>
+    </button>
 
     <section class="privacy-card">
       <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
-      <span>聊天与日记默认只对你自己可见。发送给 AI 的文字仅用于生成你的日记与分析。</span>
+      <span>聊天与日记不会公开；管理员仅在运维排查时可查看。文字会发送给你配置的 AI 服务，用于对话、日记和记忆整理。</span>
     </section>
 
     ${androidUpdatePlugin() ? `
@@ -2175,7 +2540,7 @@ function renderProfile() {
       <span>退出登录</span>
       <svg class="icon" aria-hidden="true"><use href="#i-logout"></use></svg>
     </button>
-    <p class="profile-footnote">一页 · AI DIARY v${escapeHtml(CONFIG.appVersion || "1.3.0")}</p>
+    <p class="profile-footnote">一页 · AI DIARY v${escapeHtml(CONFIG.appVersion || "1.5.0")}</p>
   `;
   refreshAndroidUpdateButton();
 
@@ -2186,23 +2551,547 @@ function renderProfile() {
   });
 }
 
+/* Memory book */
+
+const MEMORY_SECTION_META = [
+  ["facts", "重要事实"],
+  ["habits", "习惯与节奏"],
+  ["preferences", "喜欢与不喜欢"],
+  ["people", "重要的人"],
+  ["projects", "正在做的事"],
+  ["emotional", "情绪与照顾方式"],
+  ["boundaries", "边界与雷点"],
+];
+
+function formatMemoryUpdated(value) {
+  if (!value) return "还没有更新";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "刚刚更新";
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function memorySectionHtml(label, items) {
+  const cleanItems = Array.isArray(items)
+    ? items.map((item) => String(item || "").trim()).filter(Boolean)
+    : [];
+  if (!cleanItems.length) return "";
+  return `
+    <section class="memory-book-section">
+      <h3>${escapeHtml(label)}</h3>
+      <ul class="memory-book-list">
+        ${cleanItems.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
+      </ul>
+    </section>
+  `;
+}
+
+function renderMemoryBook(memory) {
+  if (!els.memoryBookBody) return;
+  const data = memory || {};
+  const hasContent = Boolean(data.has_content);
+  const summary = String(data.summary || "").trim();
+  const sections = MEMORY_SECTION_META.map(([key, label]) =>
+    memorySectionHtml(label, data[key])
+  )
+    .filter(Boolean)
+    .join("");
+  const recent = Array.isArray(data.recent) ? data.recent : [];
+
+  els.memoryBookBody.innerHTML = `
+    <div class="memory-book-hero">
+      <span class="memory-book-mark">
+        <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+      </span>
+      <p class="eyebrow">A QUIET MEMORY</p>
+      <h2>${hasContent ? "我记住的这些。" : "记忆本还在形成。"}</h2>
+      <p>${
+        hasContent
+          ? "这里不是流水账，是慢慢留下来的你。聊天时，我只会取当下有用的一点点。"
+          : "先聊几次，或者整理一篇日记。重要的习惯、在意的人和最近发生的事，会慢慢被收进来。"
+      }</p>
+      <div class="memory-book-badges">
+        <span>测试中 · 只用于对话连续性</span>
+        <span>${formatMemoryUpdated(data.updated_at)}</span>
+      </div>
+    </div>
+
+    ${
+      hasContent
+        ? `
+          ${
+            summary
+              ? `<section class="memory-book-summary">
+                  <span>关于你</span>
+                  <p>${escapeHtml(summary)}</p>
+                </section>`
+              : ""
+          }
+          ${sections}
+          ${
+            recent.length
+              ? `<section class="memory-book-section memory-book-section--recent">
+                  <h3>最近记得</h3>
+                  <div class="memory-book-recent">
+                    ${recent
+                      .map(
+                        (item) => `
+                          <div>
+                            <time>${escapeHtml(formatShortDate(item.date))}</time>
+                            <span>${escapeHtml(item.note || "")}</span>
+                          </div>
+                        `
+                      )
+                      .join("")}
+                  </div>
+                </section>`
+              : ""
+          }
+          <div class="memory-book-meta">
+            <span>日记库共 ${formatNumber(data.source_days || 0)} 天</span>
+            <span>${formatNumber(data.char_count || 0)} 字</span>
+          </div>
+        `
+        : `<div class="memory-book-empty">
+            <p>${data.diary_days ? "日记已经在了，点下面把记忆整理出来。" : "还没有足够的记录。"}</p>
+          </div>`
+    }
+
+    <p class="memory-book-privacy">
+      <svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>
+      记忆本只用于让你和 AI 的对话更连贯。你可以随时清空，清空后旧内容不会再自动进入记忆。
+    </p>
+    <button class="primary-button memory-refresh-button" type="button" data-refresh-memory>
+      更新记忆本
+      <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+    </button>
+    ${
+      hasContent
+        ? `<button class="memory-clear-link" type="button" data-clear-memory>清空记忆本</button>`
+        : ""
+    }
+  `;
+}
+
+async function openMemoryBook() {
+  openSheet(els.memorySheet);
+  els.memoryBookBody.innerHTML =
+    '<div class="sheet-loading"><span></span>正在翻开记忆本…</div>';
+  try {
+    const data = await request("/memory");
+    renderMemoryBook(data.memory);
+  } catch (error) {
+    els.memoryBookBody.innerHTML = `
+      <div class="memory-book-empty">
+        <h2>暂时翻不开</h2>
+        <p>${escapeHtml(error.message)}</p>
+        <button class="secondary-button" type="button" data-open-memory>再试一次</button>
+      </div>
+    `;
+  }
+}
+
+async function refreshMemoryBook(button) {
+  setButtonBusy(button, true, "正在整理…");
+  showBusy("正在把最近的记录收进记忆本…");
+  try {
+    const data = await request("/memory/refresh", {
+      method: "POST",
+      timeout: 120000,
+    });
+    renderMemoryBook(data.memory);
+    if (state.currentPage === "profile") {
+      await loadProfile(true);
+    }
+    showToast(data.updated ? "记忆本已更新" : "记忆本暂时没有新内容");
+  } catch (error) {
+    showToast(error.message);
+    setButtonBusy(button, false);
+  } finally {
+    hideBusy();
+  }
+}
+
+function clearMemoryBook() {
+  openConfirm({
+    title: "清空记忆本？",
+    text: "已经整理出的长期记忆会被删除，之后只会从新的聊天和日记重新形成。日记和聊天本身不会被删除。",
+    confirmLabel: "清空记忆",
+    onConfirm: async () => {
+      showBusy("正在清空记忆本…");
+      try {
+        const data = await request("/memory", { method: "DELETE" });
+        renderMemoryBook(data.memory);
+        if (state.currentPage === "profile") {
+          await loadProfile(true);
+        }
+        showToast("记忆本已清空");
+      } catch (error) {
+        if (error.status !== 401) showToast(error.message);
+      } finally {
+        hideBusy();
+      }
+    },
+  });
+}
+
+/* AI connection */
+
+function aiProviders() {
+  const source = state.aiConfig.providers.length
+    ? state.aiConfig.providers
+    : AI_PROVIDER_FALLBACKS;
+  return source.map((item) => ({
+    id: String(item.id || item.provider_id || item.provider || "custom"),
+    label: String(item.label || item.name || item.provider || "自定义"),
+    base_url: String(item.base_url || item.default_base_url || ""),
+    chat_model: String(item.chat_model || item.default_chat_model || ""),
+    summary_model: String(
+      item.summary_model || item.default_summary_model || item.chat_model || ""
+    ),
+  }));
+}
+
+function aiProviderById(providerId) {
+  const id = String(providerId || "").trim();
+  return aiProviders().find((item) => item.id === id) || null;
+}
+
+function normaliseAIStatus(value) {
+  const source = value && typeof value === "object" ? value : {};
+  const sourceKind = ["user", "server"].includes(source.source)
+    ? source.source
+    : source.configured
+      ? "server"
+      : "none";
+  return {
+    configured: sourceKind !== "none",
+    source: sourceKind,
+    provider: String(source.provider || "DeepSeek"),
+    provider_id: String(source.provider_id || "deepseek"),
+    base_url: String(source.base_url || ""),
+    model: String(source.model || ""),
+    summary_model: String(source.summary_model || source.model || ""),
+    key_hint: String(source.key_hint || ""),
+    last_test_at: source.last_test_at || null,
+    last_test_ok:
+      typeof source.last_test_ok === "boolean" ? source.last_test_ok : null,
+    last_test_message: String(source.last_test_message || ""),
+  };
+}
+
+function renderAIProviderOptions(selectedId) {
+  const providers = aiProviders();
+  const fallback = providers[0]?.id || "deepseek";
+  const selected = providers.some((item) => item.id === selectedId)
+    ? selectedId
+    : fallback;
+  els.aiProvider.innerHTML = providers
+    .map(
+      (item) =>
+        `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label || item.id)}</option>`
+    )
+    .join("");
+  els.aiProvider.value = selected;
+}
+
+function applyAIProviderPreset(providerId) {
+  const preset = aiProviderById(providerId);
+  if (!preset) return;
+  els.aiBaseUrl.value = preset.base_url || "";
+  els.aiChatModel.value = preset.chat_model || "";
+  els.aiSummaryModel.value = preset.summary_model || preset.chat_model || "";
+}
+
+function renderAIConnectionStatus(status) {
+  const ai = normaliseAIStatus(status);
+  const sourceLabel =
+    ai.source === "user"
+      ? "正在使用我的 AI"
+      : ai.source === "server"
+        ? "正在使用服务端 AI"
+        : "还没有可用的 AI";
+  const description =
+    ai.source === "user"
+      ? `${ai.provider} · ${ai.model}${ai.key_hint ? ` · ${ai.key_hint}` : ""}`
+      : ai.source === "server"
+        ? `${ai.provider} · ${ai.model}。保存自己的 Key 后会优先使用。`
+        : "填入 API Key 后，聊天、日记和记忆本都会使用你的配置。";
+  const testNote =
+    ai.last_test_ok === true
+      ? "最近一次连接测试成功"
+      : ai.last_test_ok === false
+        ? "最近一次连接测试失败，可重新测试"
+        : "";
+  els.aiConnectionStatus.className = `ai-connection-card is-${ai.source}`;
+  els.aiConnectionStatus.innerHTML = `
+    <span class="ai-connection-mark">
+      <svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>
+    </span>
+    <div>
+      <strong>${escapeHtml(sourceLabel)}</strong>
+      <p>${escapeHtml(description)}</p>
+      ${
+        testNote
+          ? `<small class="${ai.last_test_ok ? "is-ok" : "is-error"}">${escapeHtml(testNote)}</small>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function showAITestResult(tone, message) {
+  if (!els.aiTestResult) return;
+  if (!message) {
+    els.aiTestResult.hidden = true;
+    els.aiTestResult.textContent = "";
+    return;
+  }
+  els.aiTestResult.hidden = false;
+  els.aiTestResult.className = `ai-test-result is-${tone}`;
+  els.aiTestResult.textContent = message;
+}
+
+function fillAIForm(status) {
+  const ai = normaliseAIStatus(status);
+  const providerId =
+    ai.source === "user" && aiProviderById(ai.provider_id)
+      ? ai.provider_id
+      : "deepseek";
+  renderAIProviderOptions(providerId);
+  const preset = aiProviderById(providerId) || AI_PROVIDER_FALLBACKS[0];
+  els.aiBaseUrl.value =
+    ai.source === "user" ? ai.base_url || preset.base_url : preset.base_url;
+  els.aiChatModel.value =
+    ai.source === "user" ? ai.model || preset.chat_model : preset.chat_model;
+  els.aiSummaryModel.value =
+    ai.source === "user"
+      ? ai.summary_model || ai.model || preset.summary_model
+      : preset.summary_model;
+  els.aiApiKey.value = "";
+  els.aiApiKey.type = "password";
+  els.aiKeyHint.textContent =
+    ai.source === "user" && ai.key_hint
+      ? `已保存 ${ai.key_hint} · 留空保留`
+      : "首次接入需要填写";
+  els.aiResetButton.hidden = ai.source !== "user";
+  renderAIConnectionStatus(ai);
+  showAITestResult("", "");
+  if (ai.last_test_message && ai.last_test_ok === false) {
+    showAITestResult("error", ai.last_test_message);
+  } else if (ai.last_test_ok === true) {
+    showAITestResult("success", "连接正常，可以保存或直接使用。");
+  }
+}
+
+async function openAIConfig() {
+  openSheet(els.aiSheet);
+  const cached = state.aiConfig.status || state.profile?.ai;
+  if (cached) {
+    fillAIForm(cached);
+  } else {
+    renderAIProviderOptions("deepseek");
+    applyAIProviderPreset("deepseek");
+    els.aiApiKey.value = "";
+    els.aiResetButton.hidden = true;
+  }
+  els.aiConnectionStatus.innerHTML = `
+    <span class="ai-connection-mark">
+      <svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>
+    </span>
+    <div><strong>正在读取连接状态</strong><p>请稍候…</p></div>
+  `;
+  state.aiConfig.loading = true;
+  els.aiSaveButton.disabled = true;
+  els.aiTestButton.disabled = true;
+  try {
+    const data = await request("/profile/ai");
+    const ai = data.ai || data.status || data;
+    state.aiConfig.status = normaliseAIStatus(ai);
+    state.aiConfig.providers = Array.isArray(data.providers)
+      ? data.providers
+      : Array.isArray(ai.providers)
+        ? ai.providers
+        : [];
+    fillAIForm(state.aiConfig.status);
+    if (state.profile) state.profile.ai = state.aiConfig.status;
+  } catch (error) {
+    if (error.status !== 401) {
+      els.aiConnectionStatus.className = "ai-connection-card is-error";
+      els.aiConnectionStatus.innerHTML = `
+        <span class="ai-connection-mark">
+          <svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>
+        </span>
+        <div><strong>连接状态暂时读不到</strong><p>${escapeHtml(error.message)}</p></div>
+      `;
+    }
+  } finally {
+    state.aiConfig.loading = false;
+    els.aiSaveButton.disabled = false;
+    els.aiTestButton.disabled = false;
+  }
+}
+
+function aiConfigPayload() {
+  return {
+    provider: els.aiProvider.value,
+    api_key: els.aiApiKey.value.trim(),
+    base_url: els.aiBaseUrl.value.trim(),
+    chat_model: els.aiChatModel.value.trim(),
+    summary_model: els.aiSummaryModel.value.trim() || els.aiChatModel.value.trim(),
+  };
+}
+
+function validateAIForm(payload, { requireNewKey = false } = {}) {
+  const hasSavedKey = state.aiConfig.status?.source === "user";
+  if (!payload.api_key && (requireNewKey || !hasSavedKey)) {
+    showAITestResult("error", "先填写 API Key。");
+    els.aiApiKey.focus();
+    return false;
+  }
+  if (!payload.base_url) {
+    showAITestResult("error", "Base URL 不能为空。");
+    els.aiBaseUrl.focus();
+    return false;
+  }
+  if (!payload.chat_model) {
+    showAITestResult("error", "聊天模型不能为空。");
+    els.aiChatModel.focus();
+    return false;
+  }
+  if (!payload.summary_model) {
+    showAITestResult("error", "总结 / 日记模型不能为空。");
+    els.aiSummaryModel.focus();
+    return false;
+  }
+  return true;
+}
+
+async function saveAIConfig(event) {
+  event.preventDefault();
+  const payload = aiConfigPayload();
+  if (!validateAIForm(payload)) return;
+  setButtonBusy(els.aiSaveButton, true, "正在保存…");
+  els.aiTestButton.disabled = true;
+  try {
+    const data = await request("/profile/ai", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+      timeout: 45000,
+    });
+    const ai = normaliseAIStatus(data.ai || data.status || data);
+    state.aiConfig.status = ai;
+    if (state.profile) state.profile.ai = ai;
+    closeAllSheets();
+    renderProfile();
+    showToast(`已切换到 ${ai.provider} · ${ai.model}`);
+  } catch (error) {
+    if (error.status !== 401) {
+      showAITestResult("error", error.message);
+      showToast(error.message);
+    }
+  } finally {
+    setButtonBusy(els.aiSaveButton, false);
+    els.aiTestButton.disabled = false;
+  }
+}
+
+async function testAIConfig() {
+  const payload = aiConfigPayload();
+  if (!validateAIForm(payload)) return;
+  setButtonBusy(els.aiTestButton, true, "正在连接…");
+  els.aiSaveButton.disabled = true;
+  showAITestResult("pending", "正在向服务商发起一次极短测试，不会保存对话。");
+  try {
+    const data = await request("/profile/ai/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeout: 60000,
+    });
+    const message = data.message || (data.model ? `连接成功 · ${data.model}` : "连接成功");
+    showAITestResult("success", message);
+    if (state.aiConfig.status) {
+      state.aiConfig.status.last_test_ok = true;
+      state.aiConfig.status.last_test_message = message;
+      renderAIConnectionStatus(state.aiConfig.status);
+    }
+    if (state.currentPage === "profile") state.profile = null;
+  } catch (error) {
+    if (error.status !== 401) {
+      showAITestResult("error", error.message || "连接测试失败");
+      if (state.aiConfig.status) {
+        state.aiConfig.status.last_test_ok = false;
+        state.aiConfig.status.last_test_message = error.message;
+        renderAIConnectionStatus(state.aiConfig.status);
+      }
+    }
+  } finally {
+    setButtonBusy(els.aiTestButton, false);
+    els.aiSaveButton.disabled = false;
+  }
+}
+
+function resetAIConfig() {
+  if (state.aiConfig.status?.source !== "user") return;
+  openConfirm({
+    title: "恢复服务端 AI？",
+    text: "你的个人 API Key 会从服务器删除，之后聊天和日记改用服务端 AI。已经生成的日记不会受影响。",
+    confirmLabel: "删除并恢复",
+    onConfirm: async () => {
+      showBusy("正在删除你的 AI 配置…");
+      els.aiResetButton.disabled = true;
+      try {
+        const data = await request("/profile/ai", { method: "DELETE" });
+        const ai = normaliseAIStatus(data.ai || data.status || data);
+        state.aiConfig.status = ai;
+        if (state.profile) state.profile.ai = ai;
+        closeAllSheets(true);
+        renderProfile();
+        showToast("已删除个人 Key，恢复使用服务端 AI");
+      } catch (error) {
+        if (error.status !== 401) showToast(error.message);
+        els.aiResetButton.disabled = false;
+      } finally {
+        hideBusy();
+      }
+    },
+  });
+}
+
 /* Persona */
 
 function updatePersonaRangeOutputs() {
-  [
-    els.personaHumor,
-    els.personaCuriosity,
-    els.personaDirectness,
-  ].forEach((input) => {
-    const output = input?.parentElement?.querySelector("output");
-    if (output) output.textContent = input.value;
-  });
+  const input = els.personaDirectness;
+  const output = input?.parentElement?.querySelector("output");
+  if (output) output.textContent = input.value;
+}
+
+function selectedPersonaPreset() {
+  return (
+    els.personaPresets.querySelector("[data-persona-preset].is-selected")?.dataset
+      .personaPreset || "warm"
+  );
+}
+
+function updatePersonaNoteUi() {
+  const custom = selectedPersonaPreset() === "custom";
+  els.personaNoteLabel.textContent = custom
+    ? "写下完整的自定义人设"
+    : "补充偏好（可选）";
+  els.personaNoteHelp.textContent = custom
+    ? "可以写性格、说话方式、日常、雷点、你希望 TA 怎么回应你。越具体越像你想要的人。"
+    : "例如：不用每句话都像诗；遇到问题先给结论。";
+  els.personaNote.placeholder = custom
+    ? "例如：她叫阿岚，说话直但心软；我吐槽时先站我这边，等我问怎么办再给建议；不喜欢被叫宝贝；周末会去打球。"
+    : "例如：不用每句话都像诗；遇到问题先给结论";
+  els.personaNoteCount.textContent =
+    `${els.personaNote.value.length} / ${PERSONA_NOTE_LIMIT}`;
 }
 
 function selectPersonaPreset(preset) {
   els.personaPresets.querySelectorAll("[data-persona-preset]").forEach((button) => {
     button.classList.toggle("is-selected", button.dataset.personaPreset === preset);
   });
+  updatePersonaNoteUi();
 }
 
 function openPersonaEditor() {
@@ -2211,11 +3100,10 @@ function openPersonaEditor() {
   );
   els.personaName.value = persona.name;
   els.personaNote.value = persona.note;
-  els.personaHumor.value = String(persona.humor);
-  els.personaCuriosity.value = String(persona.curiosity);
   els.personaDirectness.value = String(persona.directness);
   selectPersonaPreset(persona.preset);
   updatePersonaRangeOutputs();
+  updatePersonaNoteUi();
   openSheet(els.personaSheet);
 }
 
@@ -2227,15 +3115,17 @@ async function savePersona(event) {
     els.personaName.focus();
     return;
   }
-  const selectedPreset =
-    els.personaPresets.querySelector("[data-persona-preset].is-selected")?.dataset
-      .personaPreset || "warm";
+  const selectedPreset = selectedPersonaPreset();
+  const note = els.personaNote.value.trim().slice(0, PERSONA_NOTE_LIMIT);
+  if (selectedPreset === "custom" && !note) {
+    showToast("选自定义的话，先写几句你想要的人设");
+    els.personaNote.focus();
+    return;
+  }
   const payload = {
     name,
     preset: selectedPreset,
-    note: els.personaNote.value.trim(),
-    humor: Number(els.personaHumor.value),
-    curiosity: Number(els.personaCuriosity.value),
+    note,
     directness: Number(els.personaDirectness.value),
   };
 
@@ -2574,6 +3464,10 @@ function bindEvents() {
   els.calendarPrev.addEventListener("click", () => moveCalendarMonth(-1));
   els.calendarNext.addEventListener("click", () => moveCalendarMonth(1));
   els.calendarReset.addEventListener("click", goToTodayCalendar);
+  els.openDiarySearch.addEventListener("click", openDiarySearch);
+  els.diarySearchBack.addEventListener("click", () =>
+    requestCloseSubpage("search")
+  );
 
   els.diarySearchForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -2603,19 +3497,46 @@ function bindEvents() {
     if (button && !button.disabled) selectCalendarDay(button.dataset.calendarDay);
   });
 
-  els.selectedDay.addEventListener("click", (event) => {
+  els.diarySearchResults.addEventListener("click", (event) => {
     const entry = event.target.closest("[data-entry-id]");
     if (entry) {
       openDiaryDetail(entry.dataset.entryDate, Number(entry.dataset.entryId));
     } else if (event.target.closest("[data-retry-search]") && state.search.query) {
       performDiarySearch(state.search.query, ++state.search.requestId);
+    } else {
+      const suggestion = event.target.closest("[data-search-suggestion]");
+      if (suggestion) {
+        els.diarySearchInput.value = suggestion.dataset.searchSuggestion || "";
+        updateDiarySearchClear();
+        scheduleDiarySearch();
+        els.diarySearchInput.focus();
+      }
     }
   });
 
   els.profileContent.addEventListener("click", (event) => {
     if (event.target.closest("[data-retry-profile]")) loadProfile(true);
     if (event.target.closest("[data-open-persona]")) openPersonaEditor();
+    if (event.target.closest("[data-open-ai]")) openAIConfig();
+    if (event.target.closest("[data-open-memory]")) openMemoryBook();
     if (event.target.closest("[data-android-update]")) checkAndroidUpdate(true);
+  });
+
+  els.diaryStats.addEventListener("click", (event) => {
+    if (event.target.closest("[data-retry-diary-stats]")) loadDiaryStats(true);
+  });
+
+  els.memoryBookBody?.addEventListener("click", (event) => {
+    const refreshButton = event.target.closest("[data-refresh-memory]");
+    if (refreshButton) {
+      refreshMemoryBook(refreshButton);
+      return;
+    }
+    if (event.target.closest("[data-clear-memory]")) {
+      clearMemoryBook();
+      return;
+    }
+    if (event.target.closest("[data-open-memory]")) openMemoryBook();
   });
 
   els.sheetBackdrop.addEventListener("click", () => closeAllSheets());
@@ -2694,10 +3615,24 @@ function bindEvents() {
     const button = event.target.closest("[data-persona-preset]");
     if (button) selectPersonaPreset(button.dataset.personaPreset);
   });
-  [els.personaHumor, els.personaCuriosity, els.personaDirectness].forEach(
-    (input) => input.addEventListener("input", updatePersonaRangeOutputs)
-  );
+  els.personaDirectness.addEventListener("input", updatePersonaRangeOutputs);
+  els.personaNote.addEventListener("input", updatePersonaNoteUi);
   els.personaForm.addEventListener("submit", savePersona);
+  els.aiProvider.addEventListener("change", () => {
+    applyAIProviderPreset(els.aiProvider.value);
+    showAITestResult("", "");
+  });
+  els.aiKeyToggle.addEventListener("click", () => {
+    const show = els.aiApiKey.type === "password";
+    els.aiApiKey.type = show ? "text" : "password";
+    els.aiKeyToggle.setAttribute(
+      "aria-label",
+      show ? "隐藏 API Key" : "显示 API Key"
+    );
+  });
+  els.aiForm.addEventListener("submit", saveAIConfig);
+  els.aiTestButton.addEventListener("click", testAIConfig);
+  els.aiResetButton.addEventListener("click", resetAIConfig);
 
   els.confirmCancel.addEventListener("click", closeConfirm);
   els.confirmAccept.addEventListener("click", async () => {

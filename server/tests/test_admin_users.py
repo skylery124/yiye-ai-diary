@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 from app import database
 from app.ai_client import AIResult
 from app.main import app
-from app.models import AiUsage, ChatMessage, Diary, User
+from app.models import AiUsage, ChatMessage, Diary, MemoryBook, User
 from app.security import create_admin_token, create_user_token
 
 
@@ -32,7 +32,7 @@ class AdminUserTests(unittest.TestCase):
                         email="admin-view@example.com",
                         nickname="小树",
                         password_hash="unused",
-                        persona_json='{"name":"小屿","preset":"clear","note":"记得我的习惯","humor":20,"curiosity":80,"directness":70}',
+                        persona_json='{"name":"小屿","preset":"clear","note":"记得我的习惯","directness":70}',
                         ai_quota_tokens=100_000,
                     ),
                     User(
@@ -157,6 +157,86 @@ class AdminUserTests(unittest.TestCase):
         usage = self.client.get("/admin-api/users/31/usage", headers=self.admin)
         self.assertEqual(usage.status_code, 200)
         self.assertEqual(usage.json()["total"], 2)
+
+    def test_memory_book_api_profile_stats_and_admin_detail(self) -> None:
+        with Session(self.engine) as db:
+            db.add(
+                MemoryBook(
+                    user_id=31,
+                    content_json=(
+                        '{"summary":"用户在做 AI 日记应用。",'
+                        '"facts":["在做 AI 日记应用"],'
+                        '"habits":["傍晚散步"],'
+                        '"preferences":[],"people":[],"projects":[],'
+                        '"emotional":[],"boundaries":[],"recent":[]}'
+                    ),
+                    char_count=42,
+                    source_days=1,
+                    version=1,
+                    last_diary_date="2026-01-18",
+                )
+            )
+            db.commit()
+
+        memory = self.client.get("/v1/memory", headers=self.user)
+        self.assertEqual(memory.status_code, 200, memory.text)
+        payload = memory.json()["memory"]
+        self.assertTrue(payload["has_content"])
+        self.assertIn("在做 AI 日记应用", payload["facts"])
+
+        profile = self.client.get("/v1/profile", headers=self.user)
+        self.assertEqual(profile.status_code, 200)
+        memory_stats = profile.json()["memory"]
+        self.assertTrue(memory_stats["has_book"])
+        self.assertGreater(memory_stats["book_chars"], 0)
+
+        admin_detail = self.client.get("/admin-api/users/31", headers=self.admin)
+        self.assertEqual(admin_detail.status_code, 200, admin_detail.text)
+        book = admin_detail.json()["memory_book"]
+        self.assertTrue(book["has_content"])
+        self.assertIn("在做 AI 日记应用", book["facts"])
+
+    def test_memory_refresh_endpoint_curates_and_records_usage(self) -> None:
+        curated = {
+            "summary": "用户喜欢图书馆和安静的阅读时间。",
+            "facts": ["常去图书馆"],
+            "habits": ["午后阅读"],
+            "preferences": ["安静的地方"],
+            "people": [],
+            "projects": [],
+            "emotional": [],
+            "boundaries": [],
+            "recent": [{"date": "2026-01-19", "note": "写了一段日记"}],
+        }
+        result = AIResult(
+            "",
+            "memory-model",
+            {"prompt_tokens": 80, "completion_tokens": 40, "total_tokens": 120},
+        )
+        with patch(
+            "app.memory.curate_memory_book",
+            AsyncMock(return_value=(curated, result)),
+        ):
+            refreshed = self.client.post(
+                "/v1/memory/refresh",
+                headers=self.user,
+            )
+        self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        payload = refreshed.json()
+        self.assertTrue(payload["updated"])
+        self.assertEqual(payload["memory"]["summary"], curated["summary"])
+        self.assertIn("常去图书馆", payload["memory"]["facts"])
+        self.assertEqual(payload["memory"]["version"], 1)
+
+        with Session(self.engine) as db:
+            usage = db.scalar(
+                select(AiUsage).where(
+                    AiUsage.user_id == 31,
+                    AiUsage.operation == "memory_update",
+                )
+            )
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.total_tokens, 120)
 
     def test_admin_can_adjust_quota_and_quota_gate_stops_new_chat(self) -> None:
         changed = self.client.patch(

@@ -4,7 +4,7 @@ services:
   api:
     build:
       context: ./server
-    image: yiye-api:1.5.2
+    image: yiye-api:1.6.0
     restart: unless-stopped
     env_file:
       - ./.env
@@ -36,7 +36,7 @@ services:
     build:
       context: .
       dockerfile: deploy/admin.Dockerfile
-    image: yiye-admin:1.2.1
+    image: yiye-admin:1.3.0
     restart: unless-stopped
     user: "0:0"
     entrypoint: ["nginx"]

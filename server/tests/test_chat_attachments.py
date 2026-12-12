@@ -15,7 +15,7 @@ from sqlalchemy.pool import StaticPool
 from app import database
 from app.ai_client import AIResult
 from app.main import app
-from app.models import ChatMessage, User
+from app.models import ChatMessage, Diary, MemoryBook, User
 from app.schemas import MAX_PREVIEW_DATA_CHARS, MAX_TEXT_EXCERPT_CHARS
 from app.security import create_user_token
 from app.services import (
@@ -272,6 +272,67 @@ class ChatAttachmentApiTests(unittest.TestCase):
             "最多只能添加 3 个附件",
             json.dumps(too_many.json(), ensure_ascii=False),
         )
+
+    def test_chat_uses_memory_book_and_yesterday_diary_content(self) -> None:
+        today = current_logical_date()
+        yesterday = (today - timedelta(days=1)).isoformat()
+        with Session(self.engine) as db:
+            db.add_all(
+                [
+                    MemoryBook(
+                        user_id=41,
+                        content_json=json.dumps(
+                            {
+                                "summary": "用户正在做 AI 日记应用。",
+                                "facts": ["在做 AI 日记应用"],
+                                "habits": ["傍晚散步"],
+                                "preferences": [],
+                                "people": [],
+                                "projects": ["AI 日记应用"],
+                                "emotional": [],
+                                "boundaries": [],
+                                "recent": [],
+                            },
+                            ensure_ascii=False,
+                        ),
+                        source_days=1,
+                    ),
+                    Diary(
+                        user_id=41,
+                        logical_date=yesterday,
+                        title="傍晚的河边",
+                        content="昨天傍晚沿着河边走了很久，风很凉。",
+                        summary="沿河散步",
+                        memory_summary="傍晚沿河散步，风很凉。",
+                        mood="松弛",
+                        tags_json='["散步"]',
+                        source="ai",
+                    ),
+                    Diary(
+                        user_id=41,
+                        logical_date=today.isoformat(),
+                        title="今天还没整理的记录",
+                        content="今天的内容不应提前进入昨天的上下文。",
+                        summary="今天",
+                        memory_summary="今天不应出现。",
+                        mood="平静",
+                        tags_json="[]",
+                        source="ai",
+                    ),
+                ]
+            )
+            db.commit()
+
+        response = self._post_chat(
+            {"text": "今天想接着说说 AI 日记应用", "attachments": []}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        memory_context = self.mock_converse.await_args.kwargs["memory_context"]
+        self.assertIn("【记忆本】", memory_context)
+        self.assertIn("在做 AI 日记应用", memory_context)
+        self.assertIn("【最近日记】", memory_context)
+        self.assertIn("傍晚沿着河边走了很久", memory_context)
+        self.assertNotIn("今天不应出现", memory_context)
 
     def test_user_attachment_quota_rejects_oversized_accumulation(self) -> None:
         payload = {
@@ -566,6 +627,8 @@ class DiaryAttachmentMaterialTests(unittest.TestCase):
             "content": "傍晚在河边走了很久。",
             "summary": "傍晚散步。",
             "memory": "喜欢傍晚散步。",
+            "memo": "下次带瓶水。",
+            "emotion_keywords": ["松弛", "小确幸"],
             "mood": "平静",
             "tags": ["散步"],
         }
@@ -590,6 +653,8 @@ class DiaryAttachmentMaterialTests(unittest.TestCase):
                 generate_diary_for_day(db, user, day, append=True)
             )
             self.assertEqual(diary.title, "河边")
+            self.assertEqual(diary.memo, "下次带瓶水。")
+            self.assertEqual(diary.emotion_keywords_json, '["松弛", "小确幸"]')
 
         mock_generate.assert_awaited_once()
         transcript = mock_generate.await_args.args[2]

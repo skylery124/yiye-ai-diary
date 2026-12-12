@@ -4,17 +4,36 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .admin_api import router as admin_router
-from .ai_client import AIServiceError, NoDiaryMaterialError, converse
+from .ai_config import (
+    AIConfig,
+    AIConfigError,
+    ai_config_summary,
+    decrypt_api_key,
+    encrypt_api_key,
+    provider_label,
+    provider_presets,
+    resolve_ai_config,
+    validate_ai_base_url,
+)
+from .ai_client import (
+    AIResult,
+    AIServiceError,
+    NoDiaryMaterialError,
+    converse,
+    test_ai_connection,
+)
 from .android_releases import router as android_release_router
 from .config import APP_VERSION, settings
 from .database import (
@@ -24,8 +43,22 @@ from .database import (
     get_db,
     run_schema_migrations,
 )
-from .models import ChatMessage, Diary, User
+from .memory import (
+    MemoryMaterialError,
+    MemoryQuotaExceededError,
+    auto_maintain_memory_books,
+    build_chat_memory_context,
+    clear_memory_book,
+    get_memory_book,
+    memory_book_api_dict,
+    memory_stats_for_user,
+    refresh_memory_after_chat_job,
+    refresh_memory_book,
+)
+from .models import ChatMessage, Diary, User, utcnow
 from .schemas import (
+    AIConfigIn,
+    AIConfigTestIn,
     ChatIn,
     DiaryPutIn,
     LoginIn,
@@ -48,8 +81,8 @@ from .services import (
     attachment_storage_chars,
     auto_generate_missing_diaries,
     build_ai_user_content,
-    build_memory_context,
     count_messages_for_day,
+    diary_stats_for_user,
     diary_to_dict,
     generate_diary_for_day,
     get_profile,
@@ -110,6 +143,9 @@ async def diary_auto_loop() -> None:
                 count = await auto_generate_missing_diaries(db)
                 if count:
                     logger.info("auto generated %s diaries", count)
+                memory_count = await auto_maintain_memory_books(db)
+                if memory_count:
+                    logger.info("auto refreshed %s memory books", memory_count)
         except Exception:
             logger.exception("auto diary generation loop failed")
 
@@ -130,7 +166,7 @@ async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
     run_schema_migrations()
     task = None
-    if settings.auto_generate_diaries and settings.ai_key_configured:
+    if settings.auto_generate_diaries:
         task = asyncio.create_task(diary_auto_loop())
     yield
     if task:
@@ -149,6 +185,24 @@ app = FastAPI(
     redoc_url=None,
     openapi_url="/openapi.json" if not settings.is_production else None,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error_handler(
+    _request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    safe_errors = []
+    for error in exc.errors():
+        safe_errors.append(
+            {
+                key: value
+                for key, value in error.items()
+                if key not in {"input", "ctx"}
+            }
+        )
+    return JSONResponse(status_code=422, content={"detail": safe_errors})
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -298,6 +352,9 @@ def get_chat(
                 "title": diary.title,
                 "summary": diary.summary,
                 "mood": diary.mood,
+                "emotion_keywords": diary_to_dict(diary).get(
+                    "emotion_keywords", []
+                ),
                 "source": diary.source,
             }
             if diary
@@ -341,11 +398,19 @@ def chat_days(
 @app.post("/v1/chat")
 async def send_chat(
     payload: ChatIn,
+    background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
     today = current_logical_date().isoformat()
-    if quota_snapshot(db, user)["remaining_tokens"] <= 0:
+    try:
+        ai_config = resolve_ai_config(user)
+    except AIConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if (
+        (ai_config is None or ai_config.source == "server")
+        and quota_snapshot(db, user)["remaining_tokens"] <= 0
+    ):
         raise HTTPException(
             status_code=402,
             detail="AI 额度已用完，请联系管理员调整额度",
@@ -395,11 +460,25 @@ async def send_chat(
         ).all()
     )
     persona = persona_for_user(user)
-    memory_context = build_memory_context(
+    recent_user_text = " ".join(
+        item.content.strip()
+        for item in history[-6:]
+        if item.role == "user" and item.content.strip()
+    )
+    memory_query = " ".join(
+        part
+        for part in (
+            recent_user_text,
+            payload.text.strip(),
+            " ".join(item.name for item in payload.attachments),
+        )
+        if part
+    )
+    memory_context = build_chat_memory_context(
         db,
         user.id,
+        query_text=memory_query,
         exclude_date=today,
-        max_chars=900,
     )
     context_messages = [
         {"role": item.role, "content": item.content} for item in history
@@ -427,14 +506,22 @@ async def send_chat(
             context_messages,
             persona=persona,
             memory_context=memory_context,
+            ai_config=ai_config,
         )
     except AIServiceError as exc:
         record_usage(
             db,
             user_id=user.id,
             operation="chat",
-            model=settings.ai_chat_model,
+            model=(
+                ai_config.chat_model
+                if ai_config is not None
+                else settings.ai_chat_model
+            ),
             error=str(exc),
+            billing_source=(
+                ai_config.source if ai_config is not None else "server"
+            ),
         )
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -453,6 +540,12 @@ async def send_chat(
         operation="chat",
         model=ai_result.model,
         result=ai_result,
+        billing_source=(ai_config.source if ai_config is not None else "server"),
+    )
+    background_tasks.add_task(
+        refresh_memory_after_chat_job,
+        db.get_bind(),
+        user.id,
     )
 
     return {
@@ -526,6 +619,14 @@ def diary_calendar(
     return {"month": month, "events": [events[day] for day in sorted(events)]}
 
 
+@app.get("/v1/diaries/stats")
+def diary_stats(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return diary_stats_for_user(db, user.id)
+
+
 def _search_excerpt(content: str, needle: str) -> str:
     text = " ".join((content or "").split())
     index = text.casefold().find(needle.casefold())
@@ -559,6 +660,8 @@ def search_diaries(
                     Diary.content.contains(needle, autoescape=True),
                     Diary.summary.contains(needle, autoescape=True),
                     Diary.tags_json.contains(needle, autoescape=True),
+                    Diary.emotion_keywords_json.contains(needle, autoescape=True),
+                    Diary.memo.contains(needle, autoescape=True),
                     Diary.mood.contains(needle, autoescape=True),
                 ),
             )
@@ -576,7 +679,13 @@ def search_diaries(
                 "mood": item.mood,
                 "source": item.source,
                 "summary": item.summary,
-                "snippet": _search_excerpt(item.content, needle),
+                "snippet": _search_excerpt(
+                    " ".join(part for part in (item.content, item.memo) if part),
+                    needle,
+                ),
+                "emotion_keywords": diary_to_dict(item).get(
+                    "emotion_keywords", []
+                ),
             }
             for item in diaries
         ],
@@ -781,6 +890,8 @@ async def _generate_entry(db: Session, user: User, logical_date: str, *, append:
     _validate_diary_day(logical_date, writing=True)
     try:
         diary = await generate_diary_for_day(db, user, logical_date, append=append)
+    except AIConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except AIQuotaExceededError as exc:
         raise HTTPException(status_code=402, detail=str(exc)) from exc
     except (NoChatMessagesError, NoDiaryMaterialError) as exc:
@@ -795,6 +906,70 @@ async def _generate_entry(db: Session, user: User, logical_date: str, *, append:
             diary,
             count_messages_for_day(db, user.id, logical_date),
         )
+    }
+
+
+@app.get("/v1/memory")
+def get_memory(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    stats = memory_stats_for_user(db, user.id)
+    row = get_memory_book(db, user.id, create=True)
+    return {
+        "memory": memory_book_api_dict(
+            row,
+            diary_days=int(stats["days"]),
+        )
+    }
+
+
+@app.post("/v1/memory/refresh")
+async def refresh_memory(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        _book, updated = await refresh_memory_book(
+            db,
+            user,
+            include_chat=True,
+            force=True,
+            raise_errors=True,
+        )
+    except AIConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except MemoryQuotaExceededError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+    except MemoryMaterialError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AIServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    stats = memory_stats_for_user(db, user.id)
+    row = get_memory_book(db, user.id)
+    return {
+        "updated": updated,
+        "memory": memory_book_api_dict(
+            row,
+            diary_days=int(stats["days"]),
+        ),
+    }
+
+
+@app.delete("/v1/memory")
+def delete_memory(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    row = clear_memory_book(db, user.id)
+    stats = memory_stats_for_user(db, user.id)
+    return {
+        "cleared": True,
+        "memory": memory_book_api_dict(
+            row,
+            diary_days=int(stats["days"]),
+        ),
     }
 
 
@@ -820,6 +995,160 @@ def update_persona(
     db.commit()
     db.refresh(user)
     return {"persona": normalise_persona(user.persona_json)}
+
+
+def _ai_config_from_payload(payload: AIConfigIn, user: User) -> AIConfig:
+    api_key = payload.api_key.strip()
+    base_url = validate_ai_base_url(payload.base_url, resolve_dns=True)
+    if not api_key:
+        encrypted = str(user.ai_api_key_encrypted or "").strip()
+        if not encrypted:
+            raise AIConfigError("请填写 API Key")
+        saved_base_url = str(user.ai_base_url or "").rstrip("/")
+        saved_provider = str(user.ai_provider or "").strip()
+        if (
+            (saved_base_url and base_url != saved_base_url)
+            or (saved_provider and payload.provider != saved_provider)
+        ):
+            raise AIConfigError(
+                "更换 AI 服务商或 Base URL 后，请重新填写 API Key"
+            )
+        api_key = decrypt_api_key(encrypted)
+    return AIConfig(
+        api_key=api_key,
+        base_url=base_url,
+        chat_model=payload.chat_model,
+        summary_model=payload.summary_model or payload.chat_model,
+        provider_id=payload.provider,
+        provider_label=provider_label(payload.provider),
+        source="user",
+    )
+
+
+@app.get("/v1/profile/ai")
+def get_ai_config(
+    user: User = Depends(get_current_user),
+) -> dict:
+    return {
+        "ai": ai_config_summary(user),
+        "providers": provider_presets(),
+    }
+
+
+@app.put("/v1/profile/ai")
+def update_ai_config(
+    payload: AIConfigIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        config = _ai_config_from_payload(payload, user)
+        encrypted = encrypt_api_key(config.api_key)
+    except AIConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    user.ai_provider = config.provider_id
+    user.ai_base_url = config.base_url
+    user.ai_api_key_encrypted = encrypted
+    user.ai_chat_model = config.chat_model
+    user.ai_summary_model = config.summary_model
+    user.ai_last_test_at = None
+    user.ai_last_test_ok = None
+    user.ai_last_test_message = ""
+    user.ai_config_updated_at = utcnow()
+    db.commit()
+    db.refresh(user)
+    return {"ai": ai_config_summary(user)}
+
+
+@app.delete("/v1/profile/ai")
+def delete_ai_config(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    user.ai_provider = ""
+    user.ai_base_url = ""
+    user.ai_api_key_encrypted = ""
+    user.ai_chat_model = ""
+    user.ai_summary_model = ""
+    user.ai_last_test_at = None
+    user.ai_last_test_ok = None
+    user.ai_last_test_message = ""
+    user.ai_config_updated_at = utcnow()
+    db.commit()
+    db.refresh(user)
+    return {"ai": ai_config_summary(user)}
+
+
+def _payload_matches_saved_ai_config(
+    payload: AIConfigTestIn,
+    user: User,
+    config: AIConfig,
+) -> bool:
+    if not str(user.ai_api_key_encrypted or "").strip():
+        return False
+    if payload.api_key.strip():
+        return False
+    return bool(
+        str(user.ai_provider or "") == config.provider_id
+        and str(user.ai_base_url or "").rstrip("/") == config.base_url
+        and str(user.ai_chat_model or "") == config.chat_model
+        and str(user.ai_summary_model or "") == config.summary_model
+    )
+
+
+@app.post("/v1/profile/ai/test")
+async def test_ai_config(
+    payload: AIConfigTestIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        config = _ai_config_from_payload(payload, user)
+    except AIConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    persist_result = _payload_matches_saved_ai_config(payload, user, config)
+    try:
+        result: AIResult = await test_ai_connection(config)
+    except AIServiceError as exc:
+        message = str(exc)[:300]
+        if persist_result:
+            user.ai_last_test_at = utcnow()
+            user.ai_last_test_ok = False
+            user.ai_last_test_message = message
+            db.commit()
+        record_usage(
+            db,
+            user_id=user.id,
+            operation="ai_test",
+            model=config.chat_model,
+            error=message,
+            billing_source="user",
+        )
+        raise HTTPException(status_code=502, detail=message) from exc
+
+    message = f"连接成功 · {result.model}"
+    if persist_result:
+        user.ai_last_test_at = utcnow()
+        user.ai_last_test_ok = True
+        user.ai_last_test_message = message[:300]
+        db.commit()
+        db.refresh(user)
+    record_usage(
+        db,
+        user_id=user.id,
+        operation="ai_test",
+        model=result.model,
+        result=result,
+        billing_source="user",
+    )
+    return {
+        "ok": True,
+        "model": result.model,
+        "message": message,
+        "ai": ai_config_summary(user),
+    }
 
 
 admin_dir = Path(__file__).resolve().parent.parent / "admin-web"

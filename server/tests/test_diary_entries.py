@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app import database
-from app.ai_client import AIResult, NoDiaryMaterialError, _normalise_diary
+from app.ai_client import (
+    AIResult,
+    DIARY_SYSTEM_PROMPT,
+    NoDiaryMaterialError,
+    _normalise_diary,
+)
 from app.main import app
 from app.models import ChatMessage, Diary, User
 from app.security import create_user_token
@@ -80,7 +85,8 @@ class DiaryEntryTests(unittest.TestCase):
             db.commit()
         draft = {
             "title": "雨停", "content": "午后雨停了。", "summary": "雨停了。", "memory": "",
-            "mood": "平静", "tags": [],
+            "memo": "明天把伞晾干。", "emotion_keywords": ["安静", "松弛"],
+            "mood": "平静", "tags": ["图书馆", "雨"],
         }
         mock_model = AsyncMock(return_value=(draft, AIResult("", "test-model", {})))
         with patch("app.services.generate_diary", mock_model):
@@ -94,8 +100,48 @@ class DiaryEntryTests(unittest.TestCase):
             self.assertEqual(mock_model.await_args.args[2], "傍晚去了书店")
         day = self.client.get(self.day_url, headers=self.first).json()
         self.assertEqual([entry["source"] for entry in day["entries"]], ["ai", "ai", "manual"])
+        detail = self.client.get(
+            f"/v1/diaries/entries/{day['entries'][0]['id']}", headers=self.first
+        ).json()["diary"]
+        self.assertEqual(detail["emotion_keywords"], ["安静", "松弛"])
+        self.assertEqual(detail["memo"], "明天把伞晾干。")
+        self.assertEqual(detail["tags"], ["图书馆", "雨"])
         with self.assertRaises(NoDiaryMaterialError):
             _normalise_diary({"has_record": False}, self.day)
+
+    def test_diary_prompt_and_normaliser_keep_personal_voice(self) -> None:
+        self.assertIn("第一人称", DIARY_SYSTEM_PROMPT)
+        self.assertIn("事件", DIARY_SYSTEM_PROMPT)
+        self.assertIn("情绪", DIARY_SYSTEM_PROMPT)
+        self.assertIn("念头", DIARY_SYSTEM_PROMPT)
+        self.assertIn("强行升华", DIARY_SYSTEM_PROMPT)
+        self.assertIn("生活颗粒度", DIARY_SYSTEM_PROMPT)
+        self.assertIn("emotion_keywords", DIARY_SYSTEM_PROMPT)
+        self.assertIn("memo", DIARY_SYSTEM_PROMPT)
+
+        result = _normalise_diary(
+            {
+                "title": "被同事抢功后的一碗牛肉面",
+                "content": (
+                    "今天开会，我做的方案被同事说成是他做的。"
+                    "当时气得没吃午饭，晚上还是去楼下吃了那家加双倍香菜的牛肉面。"
+                ),
+                "summary": "",
+                "memory": "",
+                "memo": "备忘：明天把汇报的截图存好。",
+                "emotion_keywords": ["微累", "有点烦", "微累"],
+                "mood": "微累",
+                "tags": ["日常", "同事", "牛肉面", "加班", "同事"],
+            },
+            self.day,
+        )
+        self.assertEqual(result["emotion_keywords"], ["微累", "有点烦"])
+        self.assertEqual(result["memo"], "明天把汇报的截图存好。")
+        self.assertEqual(result["tags"], ["同事", "牛肉面", "加班"])
+        self.assertEqual(result["mood"], "疲惫")
+        self.assertEqual(result["memory"], "")
+        self.assertIn("双倍香菜", result["content"])
+        self.assertTrue(result["summary"])
 
     def test_legacy_copy_preserves_ids_and_does_not_resurrect_deleted_entries(self) -> None:
         with self.engine.begin() as connection:
@@ -112,6 +158,7 @@ class DiaryEntryTests(unittest.TestCase):
             with Session(self.engine) as db:
                 diary = db.scalar(select(Diary).where(Diary.id == 45))
                 self.assertEqual((diary.content, diary.memory_summary), ("原文", ""))
+                self.assertEqual((diary.memo, diary.emotion_keywords_json), ("", "[]"))
                 db.delete(diary)
                 db.commit()
             database.run_schema_migrations()

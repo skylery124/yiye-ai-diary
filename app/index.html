@@ -10,7 +10,7 @@
     <meta name="theme-color" content="#21372b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>一页 · AI 日记</title>
-    <link rel="stylesheet" href="./styles.css?v=1.4.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.5.0" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true">
@@ -99,6 +99,22 @@
       <symbol id="i-paperclip" viewBox="0 0 24 24">
         <path d="m9.2 12.8 5.3-5.3a3.2 3.2 0 0 1 4.5 4.5l-7.1 7.1a5 5 0 0 1-7.1-7.1l7-7" />
       </symbol>
+      <symbol id="i-flame" viewBox="0 0 24 24">
+        <path d="M12.3 21c4.2 0 7.2-2.7 7.2-6.6 0-2.7-1.4-5.1-4.1-7.3.1 1.7-.5 3.2-1.5 4.1-.2-3.7-1.8-6.5-4.6-8.2.2 2.6-.8 4.5-2.4 6.1-1.2 1.3-1.9 2.8-1.9 4.6C5 18 8 21 12.3 21Z" />
+        <path d="M12.1 17.7c1.6 0 2.8-1.1 2.8-2.6 0-1-.5-1.9-1.6-2.8 0 .9-.5 1.6-1.1 1.9-.1-1.2-.6-2.2-1.6-3 .1 1.7-.8 2.6-1.2 3.5-.3.7.7 3 2.7 3Z" />
+      </symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24">
+        <path d="M4 20V10.5M10 20V4.5M16 20v-6.5M22 20H2" />
+        <path d="m4 7 6-3 6 5 5-4" />
+      </symbol>
+      <symbol id="i-key" viewBox="0 0 24 24">
+        <circle cx="8.2" cy="15.8" r="4.2" />
+        <path d="m11.2 12.8 8.3-8.3M16.3 7.7l2.3 2.3M14.2 9.8l1.8 1.8" />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="3" />
+        <path d="M7.5 3.5v4M16.5 3.5v4M3.5 10h17M8 14h.1M12 14h.1M16 14h.1M8 17.2h.1M12 17.2h.1" />
+      </symbol>
     </svg>
 
     <div class="boot-screen" id="bootScreen">
@@ -167,7 +183,7 @@
               进入我的日记
               <span class="button-arrow">↗</span>
             </button>
-            <p class="legal">你的日记默认私密保存。AI 生成时会发送必要文本到 DeepSeek 服务。</p>
+            <p class="legal">你的日记默认私密保存。AI 生成时会发送必要文本到服务端；使用自己的 AI 时，会发送到你选择的服务商。</p>
           </form>
 
           <form class="auth-form" id="registerForm" data-auth-panel="register" hidden novalidate>
@@ -302,23 +318,16 @@
         <section class="page diary-page" id="pageDiary" data-page="diary">
           <header class="diary-topbar">
             <time id="diaryTodayLabel">今天</time>
+            <button class="diary-search-trigger" type="button" id="openDiarySearch" aria-label="搜索日记">
+              <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+              <span>搜索</span>
+            </button>
           </header>
 
           <div class="page-scroll diary-scroll">
-            <form class="diary-search" id="diarySearchForm" role="search">
-              <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-              <input
-                id="diarySearchInput"
-                type="search"
-                placeholder="搜索日记"
-                autocomplete="off"
-                maxlength="60"
-                aria-label="搜索日记"
-              />
-              <button id="diarySearchClear" type="button" aria-label="清除搜索" hidden>
-                <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
-              </button>
-            </form>
+            <section class="diary-stats-panel" id="diaryStats" aria-label="日记统计">
+              <div class="diary-stats-loading"><span></span>正在整理这些天的痕迹…</div>
+            </section>
             <section class="calendar-card">
               <div class="calendar-head">
                 <button class="calendar-arrow" type="button" id="calendarPrev" aria-label="上个月">
@@ -342,7 +351,6 @@
               </div>
             </section>
 
-            <section class="selected-day" id="selectedDay" hidden></section>
           </div>
         </section>
 
@@ -475,6 +483,31 @@
       </div>
     </section>
 
+    <section class="subpage search-page" id="diarySearchPage" aria-hidden="true">
+      <header class="subpage-header search-page-header">
+        <button class="detail-back" type="button" id="diarySearchBack" aria-label="返回日记">
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
+        </button>
+        <span>搜索日记</span>
+        <span class="header-spacer"></span>
+      </header>
+      <form class="search-page-form" id="diarySearchForm" role="search">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+        <input
+          id="diarySearchInput"
+          type="search"
+          placeholder="搜标题、正文、标签或情绪"
+          autocomplete="off"
+          maxlength="60"
+          aria-label="搜索日记"
+        />
+        <button id="diarySearchClear" type="button" aria-label="清除搜索" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </form>
+      <div class="search-page-scroll" id="diarySearchResults"></div>
+    </section>
+
     <section class="diary-detail-page" id="diaryDetailPage" aria-hidden="true">
       <header class="detail-page-header">
         <button class="detail-back" type="button" id="diaryDetailBack" aria-label="返回日记列表">
@@ -509,7 +542,7 @@
         <div class="persona-form-scroll">
           <p class="eyebrow">A COMPANION WITH A SOUL</p>
           <h2>让对话，更像你熟悉的那个人。</h2>
-          <p class="persona-intro">人格只改变语气、关注点和表达方式，不会越过安全边界，也不会假装成真人。</p>
+          <p class="persona-intro">人格决定 AI 的性格、语气和陪你聊天的方式：可以闲聊、听你吐槽、回答问题，也可以一起想办法。可以从预设里选，也可以写一份自己的。它不会越过安全边界，也不会假装成真人。</p>
 
           <label class="persona-field">
             <span>AI 的名字</span>
@@ -517,8 +550,8 @@
           </label>
 
           <div class="persona-preset-heading">
-            <span>选择底色</span>
-            <small>之后还可以微调</small>
+            <span>选择性格</span>
+            <small>每种性格都有自己的说话方式</small>
           </div>
           <div class="persona-presets" id="personaPresets">
             <button type="button" data-persona-preset="warm">
@@ -537,33 +570,59 @@
               <strong>沉静诗人</strong>
               <small>细腻、安静，留意小事</small>
             </button>
+            <button type="button" data-persona-preset="classical">
+              <strong>温柔古风</strong>
+              <small>清浅柔和，偶尔带一点诗意</small>
+            </button>
+            <button type="button" data-persona-preset="sharp">
+              <strong>毒舌损友</strong>
+              <small>嘴上不饶人，关键时候护短</small>
+            </button>
+            <div class="persona-preset-group">更多性格</div>
+            <button type="button" data-persona-preset="steady">
+              <strong>靠谱前辈</strong>
+              <small>冷静务实，能一起扛事</small>
+            </button>
+            <button type="button" data-persona-preset="sunny">
+              <strong>元气搭子</strong>
+              <small>行动力强，也能陪你歇一会儿</small>
+            </button>
+            <button type="button" data-persona-preset="catlike">
+              <strong>猫系搭子</strong>
+              <small>嘴硬心软，安静但有回应</small>
+            </button>
+            <button type="button" data-persona-preset="maker">
+              <strong>脑洞搭子</strong>
+              <small>一起发散，也一起落地</small>
+            </button>
+            <button type="button" data-persona-preset="radio">
+              <strong>深夜电台</strong>
+              <small>慢一点，陪你把这一晚过完</small>
+            </button>
+            <div class="persona-preset-hint">不想套模板？</div>
             <button type="button" data-persona-preset="custom">
               <strong>自定义</strong>
-              <small>完全按你写的感觉来</small>
+              <small>写下完整人设，最多 4000 字</small>
             </button>
           </div>
 
           <label class="persona-field persona-note-field">
-            <span>一句话性格</span>
+            <span class="persona-note-heading">
+              <span id="personaNoteLabel">补充偏好（可选）</span>
+              <small id="personaNoteCount">0 / 4000</small>
+            </span>
             <textarea
               id="personaNote"
-              maxlength="200"
-              rows="3"
-              placeholder="例如：温柔、清醒、会主动追问细节，不机械安慰"
+              maxlength="4000"
+              rows="7"
+              placeholder="例如：不用每句话都像诗；遇到问题先给结论"
             ></textarea>
+            <small class="persona-field-help" id="personaNoteHelp">
+              可以写语气、习惯、雷点、你希望 TA 怎么回应你。
+            </small>
           </label>
 
           <div class="persona-ranges">
-            <label class="persona-range">
-              <span><strong>幽默感</strong><small>轻松一点，还是克制一点</small></span>
-              <input id="personaHumor" type="range" min="0" max="100" step="5" value="30" />
-              <output for="personaHumor">30</output>
-            </label>
-            <label class="persona-range">
-              <span><strong>好奇心</strong><small>多追问，还是静静接住</small></span>
-              <input id="personaCuriosity" type="range" min="0" max="100" step="5" value="70" />
-              <output for="personaCuriosity">70</output>
-            </label>
             <label class="persona-range">
               <span><strong>直接度</strong><small>更直接，还是更含蓄</small></span>
               <input id="personaDirectness" type="range" min="0" max="100" step="5" value="50" />
@@ -585,6 +644,106 @@
       </form>
     </section>
 
+    <section class="sheet sheet--ai" id="aiSheet" aria-hidden="true" role="dialog" aria-modal="true">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <header class="sheet-header">
+        <button class="sheet-close" type="button" data-close-sheet aria-label="关闭">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+        <span>我的 AI</span>
+        <span class="header-spacer"></span>
+      </header>
+      <form class="ai-form" id="aiForm">
+        <div class="ai-form-scroll">
+          <p class="eyebrow">BRING YOUR OWN INTELLIGENCE</p>
+          <h2>用你的 Key，<br /><em>接上喜欢的 AI。</em></h2>
+          <p class="ai-intro">
+            支持 DeepSeek、OpenAI 及兼容 Chat Completions 的服务。Key 会加密保存在服务端，只在调用时解密；不会回传到手机，完整 Key 也不会出现在管理后台。保存后，聊天、日记和记忆整理内容会发送到你选择的服务商。
+          </p>
+
+          <div class="ai-connection-card" id="aiConnectionStatus">
+            <span class="ai-connection-mark">
+              <svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>
+            </span>
+            <div>
+              <strong>正在读取连接状态</strong>
+              <p>请稍候…</p>
+            </div>
+          </div>
+
+          <label class="ai-field">
+            <span>服务提供商</span>
+            <select id="aiProvider" aria-label="服务提供商"></select>
+            <small>切换提供商会填入对应的默认地址与模型，仍可手动修改。</small>
+          </label>
+
+          <label class="ai-field">
+            <span class="ai-field-heading">
+              <span>API Key</span>
+              <small id="aiKeyHint">首次接入需要填写</small>
+            </span>
+            <span class="ai-secret-control">
+              <input
+                id="aiApiKey"
+                type="password"
+                placeholder="sk-..."
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                maxlength="512"
+              />
+              <button type="button" id="aiKeyToggle" aria-label="显示或隐藏 API Key">
+                <svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>
+              </button>
+            </span>
+            <small>留空会保留已经保存的 Key。切换账号或更换 Key 时再重新填写。</small>
+          </label>
+
+          <label class="ai-field">
+            <span>Base URL</span>
+            <input
+              id="aiBaseUrl"
+              type="url"
+              inputmode="url"
+              placeholder="https://api.deepseek.com/v1"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="500"
+            />
+            <small>只接受公开的 HTTPS 地址；本机、内网和带账号密码的地址会被拒绝。</small>
+          </label>
+
+          <div class="ai-model-grid">
+            <label class="ai-field">
+              <span>聊天模型</span>
+              <input id="aiChatModel" type="text" placeholder="deepseek-chat" maxlength="120" />
+            </label>
+            <label class="ai-field">
+              <span>总结 / 日记模型</span>
+              <input id="aiSummaryModel" type="text" placeholder="deepseek-chat" maxlength="120" />
+            </label>
+          </div>
+
+          <div class="ai-test-result" id="aiTestResult" role="status" hidden></div>
+
+          <div class="ai-security-note">
+            <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
+            <p>你的 Key 使用服务端主密钥派生的对称密钥加密后落库。App 只显示末四位，恢复服务端 AI 后会立即删除个人配置。</p>
+          </div>
+        </div>
+        <div class="ai-form-footer">
+          <button class="secondary-button" type="button" id="aiTestButton">测试连接</button>
+          <button class="primary-button" type="submit" id="aiSaveButton">
+            保存并使用
+            <svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>
+          </button>
+          <button class="ai-reset-button" type="button" id="aiResetButton" hidden>
+            恢复服务端 AI，删除我的 Key
+          </button>
+        </div>
+      </form>
+    </section>
+
     <section class="sheet sheet--large" id="historySheet" aria-hidden="true" role="dialog" aria-modal="true">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <header class="sheet-header">
@@ -596,6 +755,20 @@
       </header>
       <div class="sheet-scroll" id="historyBody">
         <div class="sheet-loading"><span></span>正在翻找过去的对话…</div>
+      </div>
+    </section>
+
+    <section class="sheet sheet--large memory-sheet" id="memorySheet" aria-hidden="true" role="dialog" aria-modal="true">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <header class="sheet-header">
+        <button class="sheet-close" type="button" data-close-sheet aria-label="关闭">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+        <span>记忆本</span>
+        <span class="header-spacer"></span>
+      </header>
+      <div class="sheet-scroll memory-book-body" id="memoryBookBody">
+        <div class="sheet-loading"><span></span>正在翻开记忆本…</div>
       </div>
     </section>
 
@@ -627,7 +800,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=1.4.0"></script>
-    <script src="./app.js?v=1.4.0"></script>
+    <script src="./config.js?v=1.5.0"></script>
+    <script src="./app.js?v=1.5.0"></script>
   </body>
 </html>

@@ -6,7 +6,7 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.6.0"
 SUPPORTED_ENVIRONMENTS = {"development", "test", "production"}
 
 
@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     day_boundary_hour: int = 4
     auto_generate_diaries: bool = True
     diary_catchup_days: int = 7
+    memory_enabled: bool = True
 
     allowed_origins: str = "*"
     android_release_dir: str = "/data/android-releases"

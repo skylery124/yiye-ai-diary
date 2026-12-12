@@ -214,6 +214,39 @@ const icons = {
   arrow: `<svg viewBox="0 0 24 24"><path d="M14.5 5 7.5 12l7 7"/></svg>`,
 };
 
+function aiSourceMeta(access) {
+  const source = access?.source || "none";
+  if (source === "user") {
+    return {
+      label: "自带 AI",
+      className: "ai-source-pill--user",
+      note: `${access.provider || "自定义"} · ${access.model || "未填模型"}`,
+    };
+  }
+  if (source === "server") {
+    return {
+      label: "服务端 AI",
+      className: "ai-source-pill--server",
+      note: `${access.provider || "服务端"} · ${access.model || "未填模型"}`,
+    };
+  }
+  return {
+    label: "未配置",
+    className: "ai-source-pill--none",
+    note: "没有可用的 AI 连接",
+  };
+}
+
+function aiSourcePill(access) {
+  const meta = aiSourceMeta(access);
+  return `<span class="ai-source-pill ${meta.className}">${escapeHtml(meta.label)}</span>`;
+}
+
+function billingSourcePill(value) {
+  const isUser = value === "user";
+  return `<span class="billing-source ${isUser ? "billing-source--user" : ""}">${isUser ? "自带 Key" : "服务端"}</span>`;
+}
+
 function quotaDisplayPercent(quota) {
   return Number(quota?.quota_tokens || 0) > 0
     ? Math.min(100, Number(quota?.usage_percent || 0))
@@ -259,7 +292,7 @@ async function renderOverview() {
         ${statCard(icons.users, "注册用户", formatNumber(stats.total_users), `${formatNumber(stats.active_users)} 个可用账号`)}
         ${statCard(icons.chat, "对话消息", formatNumber(stats.total_messages), "按凌晨 4 点归入日记日")}
         ${statCard(icons.book, "已生成日记", formatNumber(stats.total_diaries), "AI 整理与手写合计")}
-        ${statCard(icons.token, "用户额度", formatNumber(stats.quota_used_tokens), `总配额 ${formatNumber(stats.quota_total_tokens)} · ${formatPercent(quotaPercent)}`)}
+        ${statCard(icons.token, "服务端额度", formatNumber(stats.quota_used_tokens), `总配额 ${formatNumber(stats.quota_total_tokens)} · ${formatPercent(quotaPercent)}`)}
       </div>
 
       <div class="content-grid">
@@ -341,14 +374,15 @@ async function renderOverview() {
           <div class="panel-heading">
             <div>
               <h2>运行与额度</h2>
-              <p>所有 AI 调用按真实 Token 流水累计</p>
+              <p>额度只统计服务端 Key；用户自带 Key 单独展示，不占用服务端配额</p>
             </div>
             <span class="panel-badge">${formatNumber(stats.ai_errors_24h)} 次异常</span>
           </div>
           <div class="info-list">
             <div class="info-row"><span>剩余总额度</span><strong>${formatNumber(stats.quota_remaining_tokens)} Token</strong></div>
             <div class="info-row"><span>本月 Token</span><strong>${formatNumber(stats.tokens_this_month)}</strong></div>
-            <div class="info-row"><span>今日 AI 调用</span><strong>${formatNumber(stats.ai_calls_today)} 次</strong></div>
+            <div class="info-row"><span>今日服务端调用</span><strong>${formatNumber(stats.ai_calls_today)} 次</strong></div>
+            <div class="info-row"><span>本月自带 Key</span><strong>${formatNumber(stats.user_key_calls_this_month)} 次 · ${formatNumber(stats.user_key_tokens_this_month)} Token</strong></div>
             <div class="info-row"><span>数据库体积</span><strong>${formatBytes(stats.database_size)}</strong></div>
           </div>
         </section>
@@ -410,6 +444,7 @@ async function loadUsers() {
             <tr>
               <th>用户</th>
               <th>状态</th>
+              <th>AI 接入</th>
               <th>额度使用</th>
               <th>日记</th>
               <th>消息</th>
@@ -438,6 +473,10 @@ async function loadUsers() {
                       ${user.is_active ? "正常" : "已停用"}
                     </span>
                   </td>
+                  <td>
+                    ${aiSourcePill(user.ai_access)}
+                    <small class="table-subnote ai-source-note">${escapeHtml(aiSourceMeta(user.ai_access).note)}</small>
+                  </td>
                   <td>${quotaCell(user.quota)}</td>
                   <td>
                     <strong class="table-number">${formatNumber(user.diary_count)}</strong>
@@ -465,7 +504,7 @@ async function loadUsers() {
               `
                     )
                     .join("")
-                : '<tr><td colspan="7"><div class="empty-state" style="min-height:200px">没有匹配的用户</div></td></tr>'
+                : '<tr><td colspan="8"><div class="empty-state" style="min-height:200px">没有匹配的用户</div></td></tr>'
             }
           </tbody>
         </table>
@@ -525,6 +564,160 @@ function personaMetric(label, value) {
       <i><b style="width:${Math.max(0, Math.min(100, Number(value || 0)))}%"></b></i>
       <strong>${Number(value || 0)}</strong>
     </div>
+  `;
+}
+
+const MEMORY_BOOK_SECTIONS = [
+  ["facts", "重要事实"],
+  ["habits", "习惯与节奏"],
+  ["preferences", "喜欢与不喜欢"],
+  ["people", "重要的人"],
+  ["projects", "正在做的事"],
+  ["emotional", "情绪与照顾方式"],
+  ["boundaries", "边界与雷点"],
+];
+
+function memoryBookSection(label, items) {
+  const values = Array.isArray(items)
+    ? items.map((item) => String(item || "").trim()).filter(Boolean)
+    : [];
+  if (!values.length) return "";
+  return `
+    <article class="admin-memory-section">
+      <h3>${escapeHtml(label)}</h3>
+      <ul>
+        ${values.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
+      </ul>
+    </article>
+  `;
+}
+
+function memoryBookPanel(memory) {
+  const book = memory || {};
+  const hasContent = Boolean(book.has_content);
+  const summary = String(book.summary || "").trim();
+  const recent = Array.isArray(book.recent) ? book.recent : [];
+  const sections = MEMORY_BOOK_SECTIONS.map(([key, label]) =>
+    memoryBookSection(label, book[key])
+  )
+    .filter(Boolean)
+    .join("");
+
+  return `
+    <section class="panel section-panel admin-memory-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>长期记忆本</h2>
+          <p>AI 从日记和用户记录里压缩出的长期理解；不包含 AI 自己的回复</p>
+        </div>
+        <div class="admin-memory-badges">
+          <span class="panel-badge">${hasContent ? `日记 ${formatNumber(book.source_days)} 天` : "正在形成"}</span>
+          <span class="panel-badge">${formatNumber(book.char_count)} 字</span>
+          <span class="panel-badge">v${formatNumber(book.version)}</span>
+        </div>
+      </div>
+
+      ${
+        hasContent
+          ? `
+            <div class="admin-memory-overview">
+              <div class="admin-memory-summary">
+                <span>关于这个用户</span>
+                <p>${escapeHtml(summary || "还没有形成整体认识，继续积累一些记录后会逐渐清晰。")}</p>
+              </div>
+              <dl class="admin-memory-meta">
+                <div><dt>日记总天数</dt><dd>${formatNumber(book.source_days)} 天</dd></div>
+                <div><dt>记忆本字数</dt><dd>${formatNumber(book.char_count)} 字</dd></div>
+                <div><dt>最近更新</dt><dd>${book.updated_at ? formatDate(book.updated_at) : "—"}</dd></div>
+                <div><dt>逻辑日期</dt><dd>${escapeHtml(book.last_update_date || "—")}</dd></div>
+              </dl>
+            </div>
+
+            ${sections ? `<div class="admin-memory-grid">${sections}</div>` : ""}
+
+            ${
+              recent.length
+                ? `
+                  <div class="admin-memory-recent">
+                    <div class="admin-memory-subheading">
+                      <h3>最近记得</h3>
+                      <span>最近 ${recent.length} 天</span>
+                    </div>
+                    <div class="admin-memory-timeline">
+                      ${recent
+                        .map(
+                          (item) => `
+                            <div>
+                              <time>${escapeHtml(item.date || "")}</time>
+                              <p>${escapeHtml(item.note || "")}</p>
+                            </div>
+                          `
+                        )
+                        .join("")}
+                    </div>
+                  </div>
+                `
+                : ""
+            }
+          `
+          : `
+            <div class="admin-memory-empty">
+              <strong>还没有可展示的长期记忆</strong>
+              <p>${Number(book.diary_days || 0) ? "用户已经有日记，等下一次 AI 维护后这里会出现浓缩后的记忆。" : "用户还没有足够的日记或聊天记录，暂时无法形成长期记忆。"}</p>
+            </div>
+          `
+      }
+    </section>
+  `;
+}
+
+function aiAccessPanel(access, stats) {
+  const meta = aiSourceMeta(access);
+  const source = access?.source || "none";
+  const baseUrl = String(access?.base_url || "");
+  const testText =
+    access?.last_test_ok === true
+      ? `成功${access.last_test_at ? ` · ${formatDate(access.last_test_at)}` : ""}`
+      : access?.last_test_ok === false
+        ? `失败${access.last_test_at ? ` · ${formatDate(access.last_test_at)}` : ""}`
+        : "尚未测试";
+  return `
+    <section class="panel section-panel admin-ai-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>AI 接入</h2>
+          <p>用户可接入自己的兼容接口；密钥只以掩码展示，不返回完整 Key</p>
+        </div>
+        ${aiSourcePill(access)}
+      </div>
+      <div class="admin-ai-grid">
+        <div class="admin-ai-main">
+          <span class="admin-ai-mark">${icons.token}</span>
+          <div>
+            <h3>${escapeHtml(access?.provider || "未配置")} · ${escapeHtml(access?.model || "—")}</h3>
+            <p>${escapeHtml(baseUrl || "沿用服务端 AI 配置")}</p>
+            <div class="admin-ai-tags">
+              <span>总结模型 ${escapeHtml(access?.summary_model || "—")}</span>
+              <span>${source === "user" ? `Key ${escapeHtml(access?.key_hint || "••••")}` : source === "server" ? "服务端 Key" : "无 Key"}</span>
+            </div>
+          </div>
+        </div>
+        <dl class="admin-ai-meta">
+          <div><dt>当前来源</dt><dd>${escapeHtml(meta.label)}</dd></div>
+          <div><dt>连接测试</dt><dd class="${access?.last_test_ok === false ? "is-error" : ""}">${escapeHtml(testText)}</dd></div>
+          <div><dt>自带 Key 成功调用</dt><dd>${formatNumber(stats.user_key_ai_call_count)} 次</dd></div>
+          <div><dt>自带 Key Token</dt><dd>${formatNumber(stats.user_key_total_tokens)}</dd></div>
+        </dl>
+      </div>
+      ${
+        access?.last_test_ok === false && access?.last_test_message
+          ? `<p class="admin-ai-test-error">${escapeHtml(access.last_test_message)}</p>`
+          : ""
+      }
+      <p class="admin-ai-note">
+        自带 Key 的调用不扣服务端额度；服务端额度只累计“服务端 AI”流水。
+      </p>
+    </section>
   `;
 }
 
@@ -642,7 +835,7 @@ function renderUserDetailShell() {
         <div class="panel-heading">
           <div>
             <h2>AI 人格</h2>
-            <p>用户自行配置的回复风格与记忆偏好</p>
+            <p>用户自行配置的性格、说话方式与记忆偏好</p>
           </div>
           <span class="panel-badge">${escapeHtml(persona.preset_label || "温柔陪伴")}</span>
         </div>
@@ -650,21 +843,23 @@ function renderUserDetailShell() {
           <strong>${escapeHtml(persona.name || "一页")}</strong>
           <p>${escapeHtml(persona.note || "没有填写额外性格描述")}</p>
           <div class="persona-metrics">
-            ${personaMetric("幽默", persona.humor)}
-            ${personaMetric("好奇", persona.curiosity)}
             ${personaMetric("直接", persona.directness)}
           </div>
         </div>
       </section>
     </div>
 
+    ${aiAccessPanel(user.ai_access, stats)}
+
+    ${memoryBookPanel(data.memory_book)}
+
     <section class="panel section-panel">
       <div class="panel-heading">
         <div>
           <h2>AI 用量分布</h2>
-          <p>成功调用的计费 Token，按功能拆分</p>
+          <p>成功调用的 Token，按功能拆分；服务端与自带 Key 分开计费</p>
         </div>
-        <span class="panel-badge">${formatNumber(stats.ai_call_count)} 次成功 · ${formatNumber(stats.ai_error_count)} 次异常</span>
+        <span class="panel-badge">服务端 ${formatNumber(stats.ai_call_count)} 次 · 自带 Key ${formatNumber(stats.user_key_ai_call_count)} 次</span>
       </div>
       <div class="operation-list">
         ${
@@ -687,6 +882,18 @@ function renderUserDetailShell() {
                 .join("")
             : '<div class="empty-state empty-state--small">这个用户还没有 AI 调用记录</div>'
         }
+      </div>
+      <div class="billing-summary">
+        ${(data.usage_by_billing_source || [])
+          .map(
+            (item) => `
+              <span>
+                ${billingSourcePill(item.billing_source)}
+                ${formatNumber(item.calls)} 次 · ${formatNumber(item.total_tokens)} Token
+              </span>
+            `
+          )
+          .join("") || "<span>还没有计费流水</span>"}
       </div>
     </section>
 
@@ -907,7 +1114,7 @@ async function loadUserDiaries(userId, requestId) {
                   ${
                     item.memory_summary
                       ? `<div class="memory-summary-block"><span>记忆库摘要</span><p>${escapeHtml(item.memory_summary)}</p></div>`
-                      : '<div class="memory-summary-block memory-summary-block--empty"><span>记忆库摘要</span><p>手写日记没有自动记忆摘要</p></div>'
+                      : `<div class="memory-summary-block memory-summary-block--empty"><span>记忆库摘要</span><p>${item.source === "manual" ? "手写日记没有自动记忆摘要" : "这一天没有需要长期记住的内容"}</p></div>`
                   }
                   <div class="diary-meta">
                     <span>标签：${item.tags.length ? item.tags.map((tag) => escapeHtml(tag)).join("、") : "无"}</span>
@@ -957,6 +1164,7 @@ async function loadUserUsage(userId, requestId) {
               <th>时间</th>
               <th>功能</th>
               <th>模型</th>
+              <th>计费</th>
               <th>输入</th>
               <th>输出</th>
               <th>合计</th>
@@ -971,8 +1179,19 @@ async function loadUserUsage(userId, requestId) {
                       (item) => `
                 <tr>
                   <td>${formatDate(item.created_at)}</td>
-                  <td>${escapeHtml(item.operation === "chat" ? "日常对话" : item.operation === "diary_generate" ? "日记整理" : item.operation)}</td>
+                  <td>${escapeHtml(
+                    item.operation === "chat"
+                      ? "日常对话"
+                      : item.operation === "diary_generate"
+                        ? "日记整理"
+                        : item.operation === "memory_update"
+                          ? "记忆本整理"
+                          : item.operation === "ai_test"
+                            ? "连接测试"
+                            : item.operation
+                  )}</td>
                   <td><small>${escapeHtml(item.model)}</small></td>
+                  <td>${billingSourcePill(item.billing_source)}</td>
                   <td>${formatNumber(item.prompt_tokens)}</td>
                   <td>${formatNumber(item.completion_tokens)}</td>
                   <td><strong>${formatNumber(item.total_tokens)}</strong></td>
@@ -984,7 +1203,7 @@ async function loadUserUsage(userId, requestId) {
               `
                     )
                     .join("")
-                : '<tr><td colspan="7"><div class="empty-state" style="min-height:150px">还没有 AI 调用流水</div></td></tr>'
+                : '<tr><td colspan="8"><div class="empty-state" style="min-height:150px">还没有 AI 调用流水</div></td></tr>'
             }
           </tbody>
         </table>

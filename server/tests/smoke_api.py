@@ -57,8 +57,6 @@ def main() -> None:
                 "name": "小屿",
                 "preset": "clear",
                 "note": "清醒、坦诚，会记住我反复提到的习惯",
-                "humor": 35,
-                "curiosity": 80,
                 "directness": 65,
             },
         )
@@ -71,7 +69,7 @@ def main() -> None:
         persona_me = client.get("/v1/me", headers=headers)
         check(
             persona_me.json()["persona"]["name"] == "小屿"
-            and persona_me.json()["persona"]["curiosity"] == 80,
+            and persona_me.json()["persona"]["directness"] == 65,
             "persona persisted",
         )
 
@@ -120,8 +118,9 @@ def main() -> None:
         check(diary["source"] == "ai" and diary["content"], "AI diary content")
         check(
             isinstance(diary.get("memory_summary"), str)
-            and diary["memory_summary"].strip() != "",
-            "AI diary memory summary",
+            and isinstance(diary.get("emotion_keywords"), list)
+            and isinstance(diary.get("memo"), str),
+            "AI diary memory and emotion fields",
         )
 
         month = logical_date[:7]
@@ -241,6 +240,20 @@ def main() -> None:
             profile.json()["persona"]["name"] == "小屿"
             and profile.json()["memory"]["days"] >= 1,
             "profile persona and memory",
+        )
+        memory_book = client.get("/v1/memory", headers=headers)
+        check(
+            memory_book.status_code == 200
+            and "memory" in memory_book.json()
+            and "has_content" in memory_book.json()["memory"],
+            "memory book",
+        )
+        cleared_memory = client.delete("/v1/memory", headers=headers)
+        check(
+            cleared_memory.status_code == 200
+            and cleared_memory.json()["cleared"]
+            and cleared_memory.json()["memory"]["has_content"] is False,
+            "memory clear",
         )
 
         deleted = client.delete(f"/v1/diaries/{logical_date}", headers=headers)
