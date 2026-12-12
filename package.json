@@ -1,0 +1,21 @@
+{
+  "name": "yiye-ai-diary",
+  "version": "1.2.0",
+  "private": true,
+  "description": "一页 · AI 日记 Android 应用",
+  "scripts": {
+    "cap:sync": "cap sync android",
+    "android:open": "cap open android",
+    "android:build": "cd android && gradlew.bat assembleDebug",
+    "android:bundle": "cd android && gradlew.bat bundleRelease"
+  },
+  "dependencies": {
+    "@capacitor-community/speech-recognition": "8.0.0",
+    "@capacitor/android": "9.1.1",
+    "@capacitor/core": "9.1.1"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "4.0.0",
+    "@capacitor/cli": "9.1.1"
+  }
+}

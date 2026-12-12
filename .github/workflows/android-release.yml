@@ -1,0 +1,94 @@
+name: Android Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yiye-android-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      APK_CERT_SHA256: "46dc2e168b7c7a9e7c3a88357b5f645d633cff5a38583921029b63e6c817a783"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Prepare SDK and release inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(node -p 'require("./package.json").version')" == "$version" ]]
+          sdkmanager --install "platforms;android-37.0" "build-tools;36.0.0"
+          apk="$RUNNER_TEMP/yiye-$version-release.apk"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release download "$GITHUB_REF_NAME" --pattern "$(basename "$apk")" --dir "$RUNNER_TEMP"
+          fi
+          printf 'RELEASE_VERSION=%s\nRELEASE_APK=%s\n' "$version" "$apk" >> "$GITHUB_ENV"
+      - name: Sync Android sources
+        run: |
+          npm ci
+          npx --no-install cap sync android
+      - name: Build signed APK
+        env:
+          YIYE_KEYSTORE_BASE64: ${{ secrets.YIYE_KEYSTORE_BASE64 }}
+          YIYE_RELEASE_STORE_PASSWORD: ${{ secrets.YIYE_RELEASE_STORE_PASSWORD }}
+          YIYE_RELEASE_KEY_ALIAS: ${{ secrets.YIYE_RELEASE_KEY_ALIAS }}
+          YIYE_RELEASE_KEY_PASSWORD: ${{ secrets.YIYE_RELEASE_KEY_PASSWORD }}
+        run: |
+          if [[ -f "$RELEASE_APK" ]]; then exit 0; fi
+          umask 077
+          export YIYE_RELEASE_STORE_FILE="$RUNNER_TEMP/yiye-release.jks"
+          trap 'rm -f "$YIYE_RELEASE_STORE_FILE"' EXIT
+          printf '%s' "$YIYE_KEYSTORE_BASE64" | base64 --decode > "$YIYE_RELEASE_STORE_FILE"
+          unset YIYE_KEYSTORE_BASE64
+          (cd android && bash gradlew --no-daemon assembleRelease)
+          cp android/app/build/outputs/apk/release/app-release.apk "$RELEASE_APK"
+      - name: Verify APK and create private release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          verified="$("$tools/apksigner" verify --verbose --print-certs "$RELEASE_APK")"
+          grep -Fqx "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$verified"
+          grep -Fqx "Signer #1 certificate SHA-256 digest: $APK_CERT_SHA256" <<< "$verified"
+          package_line="$("$tools/aapt" dump badging "$RELEASE_APK" | sed -n '1p')"
+          [[ "$package_line" == "package: name='cn.skylery.yiye' versionCode='"* ]]
+          parsed_code="$(sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p" <<< "$package_line")"
+          [[ "$parsed_code" =~ ^[0-9]+$ && "$parsed_code" -ge 3 ]]
+          [[ "$package_line" == *"versionName='$RELEASE_VERSION'"* ]]
+          checksum="$(sha256sum "$RELEASE_APK" | cut -d ' ' -f 1)"
+          printf 'APK_VERSION_CODE=%s\nAPK_CHECKSUM=%s\n' "$parsed_code" "$checksum" >> "$GITHUB_ENV"
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            printf '%s  %s\n' "$checksum" "$(basename "$RELEASE_APK")" > "$RELEASE_APK.sha256"
+            gh release create "$GITHUB_REF_NAME" "$RELEASE_APK" "$RELEASE_APK.sha256" --verify-tag --generate-notes
+          fi
+      - name: Publish to the in-app update feed
+        env:
+          ANDROID_RELEASE_PUBLISH_TOKEN: ${{ secrets.ANDROID_RELEASE_PUBLISH_TOKEN }}
+        run: |
+          [[ -n "$ANDROID_RELEASE_PUBLISH_TOKEN" ]]
+          printf 'Authorization: Bearer %s\n' "$ANDROID_RELEASE_PUBLISH_TOKEN" |
+            curl --fail-with-body --silent --show-error --retry 2 --max-time 90 \
+              --header @- --header "X-APK-SHA256: $APK_CHECKSUM" \
+              --header "Content-Type: application/vnd.android.package-archive" \
+              --upload-file "$RELEASE_APK" \
+              "https://47.118.55.141/ai-diary/api/v1/android-releases/publish?version_code=$APK_VERSION_CODE&version_name=$RELEASE_VERSION"

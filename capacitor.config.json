@@ -1,0 +1,10 @@
+{
+  "appId": "cn.skylery.yiye",
+  "appName": "一页",
+  "webDir": "app",
+  "backgroundColor": "#F6F1E7",
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

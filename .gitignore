@@ -1,0 +1,42 @@
+# Local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# JavaScript
+node_modules/
+npm-debug.log*
+.venv/
+venv/
+__pycache__/
+
+# Android / Gradle
+.gradle/
+android/.gradle/
+android/local.properties
+android/keystore.properties
+**/build/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.project-os/
+dist/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/capacitor-cordova-android-plugins/
+android/capacitor.settings.gradle
+android/app/capacitor.build.gradle
+
+# Runtime data
+data/
+*.sqlite3
+*.db

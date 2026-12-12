@@ -1,0 +1,73 @@
+name: ai-diary
+
+services:
+  api:
+    build:
+      context: ./server
+    image: yiye-api:1.2.0
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:18080:8000"
+    networks:
+      - api_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 384m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  admin:
+    build:
+      context: .
+      dockerfile: deploy/admin.Dockerfile
+    image: yiye-admin:1.1.0
+    restart: unless-stopped
+    user: "0:0"
+    entrypoint: ["nginx"]
+    command: ["-g", "daemon off;"]
+    ports:
+      - "127.0.0.1:18081:8080"
+    networks:
+      - admin_net
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx:size=16m
+      - /var/run:size=1m
+      - /tmp:size=8m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    mem_limit: 64m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+networks:
+  api_net:
+    driver: bridge
+  admin_net:
+    driver: bridge
