@@ -50,9 +50,6 @@ const state = {
     events: new Map(),
   },
   selectedDate: null,
-  selectedDiary: null,
-  selectedLoading: false,
-  selectedRequestId: 0,
   search: {
     query: "",
     results: [],
@@ -65,9 +62,7 @@ const state = {
     date: null,
     diary: null,
     open: false,
-    loading: false,
     requestId: 0,
-    historyPushed: false,
   },
   profile: null,
   activeSheet: null,
@@ -84,6 +79,7 @@ const state = {
   signingOut: false,
   keyboardMode: false,
   keyboardWasVisible: false,
+  nativeKeyboardVisible: null,
 };
 
 const els = {
@@ -125,7 +121,6 @@ const els = {
   diarySearchClear: document.querySelector("#diarySearchClear"),
   selectedDay: document.querySelector("#selectedDay"),
   profileContent: document.querySelector("#profileContent"),
-  profileRefresh: document.querySelector("#profileRefresh"),
   sheetBackdrop: document.querySelector("#sheetBackdrop"),
   sheets: [...document.querySelectorAll(".sheet")],
   diaryDetailPage: document.querySelector("#diaryDetailPage"),
@@ -285,15 +280,6 @@ function formatMessageTime(value) {
   });
 }
 
-function currentGreeting() {
-  const hour = new Date().getHours();
-  if (hour < 5) return "夜深了";
-  if (hour < 11) return "早上好";
-  if (hour < 14) return "中午好";
-  if (hour < 18) return "下午好";
-  return "晚上好";
-}
-
 function showToast(message) {
   clearTimeout(toastTimer);
   els.toast.textContent = message;
@@ -427,7 +413,7 @@ function forceSignOut(message) {
   state.chat = { date: null, messages: [], diary: null };
   state.calendar = { year: null, month: null, events: new Map() };
   state.selectedDate = null;
-  state.selectedDiary = null;
+  els.selectedDay.hidden = true;
   state.search = {
     query: "",
     results: [],
@@ -475,9 +461,8 @@ async function loadServerTime() {
 function updateChatHeader() {
   if (!state.time) return;
   const dateKey = state.chat.date || state.time.logical_date;
-  const date = parseDateKey(dateKey);
-  const isToday = dateKey === state.time.logical_date;
-  els.chatEyebrow.textContent = `${date.getMonth() + 1}月${date.getDate()}日 · ${WEEKDAYS[date.getDay()]}${isToday ? " · 今天" : ""}`;
+  els.chatEyebrow.dateTime = dateKey;
+  els.chatEyebrow.textContent = formatShortDate(dateKey);
 }
 
 function scheduleRolloverCheck() {
@@ -563,26 +548,6 @@ function updateComposerState() {
   els.sendButton.disabled = state.isSending || !hasText;
 }
 
-function greetingHtml() {
-  const name = escapeHtml(state.user?.nickname || "你");
-  const aiName = escapeHtml(personaName());
-  return `
-    <article class="welcome-card">
-      <span class="welcome-mark">
-        <svg class="icon" aria-hidden="true"><use href="#i-leaf"></use></svg>
-      </span>
-      <p class="welcome-kicker">${aiName} · TODAY</p>
-      <h2>${currentGreeting()}，${name}。<br />今天想从哪里说起？</h2>
-      <p>不用组织语言，也不用把一天讲完整。先留下一件刚刚想起的小事就好。</p>
-      <div class="prompt-chips">
-        <button type="button" data-prompt="今天有一件很小但很开心的事">记件小事</button>
-        <button type="button" data-prompt="帮我梳理一下今天的心情">梳理心情</button>
-        <button type="button" data-prompt="如果想回看今天，我最想记住什么？">回看今天</button>
-      </div>
-    </article>
-  `;
-}
-
 function messageRowHtml(message) {
   const role = message.role === "assistant" ? "assistant" : "user";
   const content = escapeHtml(message.content);
@@ -633,7 +598,7 @@ function diarySummaryHtml(diary) {
         <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
       </span>
       <span class="summary-copy">
-        <strong>今天的这一页已经写成</strong>
+        <strong>查看当天日记</strong>
         <span>${escapeHtml(diary.title)} · ${escapeHtml(diary.mood)}</span>
       </span>
       <svg class="icon summary-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
@@ -646,11 +611,7 @@ function renderChat(options = {}) {
   const messages = state.chat.messages;
   let content = '<div class="stream-spacer"></div>';
 
-  if (!messages.length && !state.isSending) {
-    content += greetingHtml();
-  } else {
-    content += messages.map(messageRowHtml).join("");
-  }
+  content += messages.map(messageRowHtml).join("");
 
   if (state.isSending) content += typingRowHtml();
   if (state.chat.diary) content += diarySummaryHtml(state.chat.diary);
@@ -741,12 +702,6 @@ async function sendChat(event) {
   }
 }
 
-function fillPrompt(text) {
-  els.chatInput.value = text;
-  updateComposerState();
-  els.chatInput.focus();
-}
-
 /* Sheets */
 
 function openSheet(sheet) {
@@ -825,7 +780,7 @@ function renderCalendar() {
     const event = events.get(key);
     const isSelected = state.selectedDate === key;
     const isToday = todayKey === key;
-    const moodName = event?.has_diary ? event?.mood || "平静" : "";
+    const moods = event?.moods || (event?.has_diary ? [event.mood || "平静"] : []);
     const classes = [
       "calendar-day",
       outside ? "is-outside" : "",
@@ -836,9 +791,9 @@ function renderCalendar() {
       .filter(Boolean)
       .join(" ");
     const dots = [
-      event?.has_diary
-        ? `<i class="dot-diary ${moodClass(moodName)}" title="${escapeHtml(moodName)}"></i>`
-        : "",
+      ...moods.slice(0, 3).map((mood) =>
+        `<i class="dot-diary ${moodClass(mood)}" title="${escapeHtml(mood)}"></i>`
+      ),
       event?.has_chat ? '<i class="dot-chat"></i>' : "",
     ].join("");
 
@@ -847,7 +802,7 @@ function renderCalendar() {
         class="${classes}"
         type="button"
         data-calendar-day="${key}"
-        aria-label="${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日${event?.has_diary ? `，有日记，心情${escapeHtml(moodName)}` : ""}"
+        aria-label="${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日${event?.has_diary ? `，${event.diary_count || 1} 篇日记` : ""}"
         ${future ? "disabled" : ""}
       >
         <span class="day-number">${date.getDate()}</span>
@@ -878,11 +833,7 @@ async function loadCalendarMonth({ year, month, selectDate, keepSelected = false
       (data.events || []).map((item) => [item.date, item])
     );
     renderCalendar();
-    if (state.search.query) {
-      renderSearchState();
-    } else {
-      await loadSelectedDay();
-    }
+    renderSearchState();
   } catch (error) {
     if (error.status !== 401) {
       showToast(error.message);
@@ -912,11 +863,7 @@ async function loadDiaryPage(options = {}) {
     });
   } else {
     renderCalendar();
-    if (state.search.query) {
-      renderSearchState();
-    } else {
-      await loadSelectedDay();
-    }
+    renderSearchState();
   }
 }
 
@@ -927,8 +874,9 @@ function updateDiarySearchClear() {
 
 function renderSearchState() {
   const { query, results, loading, error } = state.search;
+  els.selectedDay.hidden = !query;
   if (!query) {
-    renderSelectedDay();
+    els.selectedDay.innerHTML = "";
     return;
   }
 
@@ -962,7 +910,7 @@ function renderSearchState() {
         ${results
           .map(
             (item) => `
-              <button class="search-result" type="button" data-read-diary="${item.date}">
+              <button class="search-result" type="button" data-entry-id="${Number(item.id)}" data-entry-date="${escapeHtml(item.date)}">
                 <span class="search-result-top">
                   <time>${formatShortDate(item.date)} · ${escapeHtml(item.mood)}</time>
                   <span class="source-label">${item.source === "manual" ? "手写" : "AI 整理"}</span>
@@ -1014,7 +962,7 @@ function scheduleDiarySearch() {
   if (!query) {
     state.search.results = [];
     state.search.loading = false;
-    renderSelectedDay();
+    renderSearchState();
     return;
   }
 
@@ -1027,180 +975,27 @@ function scheduleDiarySearch() {
   );
 }
 
-function clearDiarySearch({ refresh = true } = {}) {
+function clearDiarySearch() {
   clearTimeout(state.search.timer);
   state.search = {
-    query: "",
-    results: [],
-    loading: false,
-    error: "",
-    requestId: state.search.requestId + 1,
-    timer: null,
+    query: "", results: [], loading: false, error: "",
+    requestId: state.search.requestId + 1, timer: null,
   };
-  if (els.diarySearchInput) els.diarySearchInput.value = "";
+  els.diarySearchInput.value = "";
   updateDiarySearchClear();
-  if (refresh && state.currentPage === "diary") {
-    loadSelectedDay();
-  }
+  renderSearchState();
 }
 
-async function loadSelectedDay() {
-  if (!state.selectedDate) return;
-  const requestId = ++state.selectedRequestId;
-  const date = state.selectedDate;
-  state.selectedLoading = true;
-  state.selectedDiary = null;
-  els.selectedDay.innerHTML = '<div class="selected-loading"><span></span>正在翻到这一天…</div>';
-
-  try {
-    let diary = null;
-    try {
-      const data = await request(`/diaries/${date}`);
-      diary = data.diary;
-    } catch (error) {
-      if (error.status !== 404) throw error;
-    }
-    if (requestId !== state.selectedRequestId) return;
-    state.selectedDiary = diary;
-    state.selectedLoading = false;
-    renderSelectedDay();
-  } catch (error) {
-    if (requestId !== state.selectedRequestId) return;
-    state.selectedLoading = false;
-    if (error.status !== 401) {
-      els.selectedDay.innerHTML = `
-        <div class="empty-day-card">
-          <span class="empty-day-mark"><svg class="icon"><use href="#i-refresh"></use></svg></span>
-          <h3>这一页暂时没有打开</h3>
-          <p>${escapeHtml(error.message)}</p>
-          <div class="empty-actions">
-            <button class="small-button" type="button" data-retry-selected>再试一次</button>
-          </div>
-        </div>
-      `;
-    }
-  }
-}
-
-function selectedDayMeta(date) {
-  if (date === state.time?.logical_date) return "今天";
-  const today = parseDateKey(state.time.logical_date);
-  const selected = parseDateKey(date);
-  const diff = Math.round((today - selected) / 86400000);
-  if (diff === 1) return "昨天";
-  if (diff === 2) return "前天";
-  return WEEKDAYS[selected.getDay()];
-}
-
-function renderSelectedDay() {
-  const date = state.selectedDate;
-  if (!date) return;
-  const event = state.calendar.events.get(date);
-  const diary = state.selectedDiary;
-  const isFuture = state.time && date > state.time.logical_date;
-  const selected = parseDateKey(date);
-  const canGenerate = Boolean(event?.has_chat) && !isFuture;
-
-  let content = `
-    <div class="selected-heading">
-      <div>
-        <h2>${parseDateKey(date).getMonth() + 1}月${parseDateKey(date).getDate()}日</h2>
-        <p>${selectedDayMeta(date)}${event?.message_count ? ` · ${event.message_count} 条对话` : ""}</p>
-      </div>
-      ${
-        isFuture
-          ? ""
-          : `<button class="text-button" type="button" data-write-day="${date}">
-              ${diary ? "修改" : "写日记"}
-            </button>`
-      }
-    </div>
-  `;
-
-  if (isFuture) {
-    content += `
-      <div class="empty-day-card">
-        <span class="empty-day-mark"><svg class="icon"><use href="#i-clock"></use></svg></span>
-        <h3>这一天还没有到来</h3>
-        <p>让日子先慢慢发生，等到了再写也不迟。</p>
-      </div>
-    `;
-  } else if (diary) {
-    content += `
-      <button class="selected-diary-card" type="button" data-read-diary="${date}">
-        <span class="selected-card-top">
-          <span class="mood-pill"><i></i>${escapeHtml(diary.mood)}</span>
-          <time class="selected-card-date">${formatShortDate(diary.date)} · ${WEEKDAY_SHORT[selected.getDay()]}</time>
-        </span>
-        <h3>${escapeHtml(diary.title)}</h3>
-        <p class="selected-body-preview">${escapeHtml(textExcerpt(diary.content, 170))}</p>
-        ${
-          diary.tags?.length
-            ? `<span class="selected-tags">${diary.tags
-                .slice(0, 4)
-                .map((tag) => `<span>${escapeHtml(tag)}</span>`)
-                .join("")}</span>`
-            : ""
-        }
-        <span class="selected-read">
-          ${diary.source === "manual" ? "手写" : "AI 整理"} · 阅读这一页
-          <svg class="icon" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
-        </span>
-      </button>
-    `;
-  } else {
-    content += `
-      <div class="empty-day-card">
-        <span class="empty-day-mark">
-          <svg class="icon" aria-hidden="true"><use href="#i-feather"></use></svg>
-        </span>
-        <h3>${selected.getMonth() + 1}月${selected.getDate()}日还没有留下文字</h3>
-        <p>${
-          canGenerate
-            ? `这一天已经有 ${event.message_count} 条对话，可以让 AI 帮你整理成一页。`
-            : "你可以从一句话开始，不必等到想清楚。"
-        }</p>
-        <div class="empty-actions">
-          ${
-            canGenerate
-              ? `<button class="small-button small-button--primary" type="button" data-generate-day="${date}">
-                  <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
-                  用对话生成
-                </button>`
-              : ""
-          }
-          <button class="small-button ${canGenerate ? "" : "small-button--primary"}" type="button" data-write-day="${date}">
-            <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg>
-            自己写
-          </button>
-        </div>
-      </div>
-    `;
-  }
-
-  els.selectedDay.innerHTML = content;
-}
-
-async function selectCalendarDay(dateKey) {
-  if (!state.time) return;
-  if (dateKey > state.time.logical_date) {
-    showToast("未来的日子还没有发生");
-    return;
-  }
-  if (state.search.query) clearDiarySearch({ refresh: false });
-  const [year, month] = dateKey.split("-").map(Number);
-  if (year !== state.calendar.year || month !== state.calendar.month) {
-    await loadCalendarMonth({ year, month, selectDate: dateKey });
-    return;
-  }
-  state.selectedDate = dateKey;
+function selectCalendarDay(date) {
+  if (!state.time || date > state.time.logical_date) return;
+  state.selectedDate = date;
   renderCalendar();
-  await loadSelectedDay();
+  openDiaryDetail(date);
 }
 
 function moveCalendarMonth(offset) {
   if (!state.calendar.year) return;
-  if (state.search.query) clearDiarySearch({ refresh: false });
+  if (state.search.query) clearDiarySearch();
   let year = state.calendar.year;
   let month = state.calendar.month + offset;
   if (month < 1) {
@@ -1217,7 +1012,7 @@ function moveCalendarMonth(offset) {
 
 function goToTodayCalendar() {
   if (!state.time) return;
-  if (state.search.query) clearDiarySearch({ refresh: false });
+  if (state.search.query) clearDiarySearch();
   const [year, month] = state.time.logical_date.split("-").map(Number);
   loadCalendarMonth({
     year,
@@ -1240,39 +1035,13 @@ function hideDiaryDetailPage() {
   els.diaryDetailPage.setAttribute("aria-hidden", "true");
 }
 
-function pushDiaryDetailHistory() {
-  if (state.detail.historyPushed) return;
-  try {
-    history.pushState(
-      { ...(history.state || {}), yiyeDiaryOpen: true },
-      "",
-      window.location.href
-    );
-    state.detail.historyPushed = true;
-  } catch {
-    state.detail.historyPushed = false;
-  }
-}
-
 function closeDiaryDetail(immediate = false) {
-  if (!state.detail.open && !state.detail.historyPushed) return;
+  if (!state.detail.open) return;
   hideDiaryDetailPage();
   state.detail.date = null;
   state.detail.diary = null;
-  state.detail.loading = false;
   state.detail.requestId += 1;
-  if (state.detail.historyPushed) {
-    state.detail.historyPushed = false;
-    try {
-      history.replaceState(
-        { ...(history.state || {}), yiyeDiaryOpen: false },
-        "",
-        window.location.href
-      );
-    } catch {
-      // History integration is an enhancement; the page still closes.
-    }
-  }
+  if (history.state?.yiyeDiary) history.replaceState(null, "");
   if (immediate) {
     els.diaryDetailBody.innerHTML = "";
     els.diaryDetailFooter.innerHTML = "";
@@ -1280,73 +1049,80 @@ function closeDiaryDetail(immediate = false) {
 }
 
 function requestCloseDiaryDetail() {
-  if (state.detail.historyPushed) {
-    state.detail.historyPushed = false;
-    history.back();
-    return;
-  }
-  closeDiaryDetail();
+  if (history.state?.yiyeDiary) history.back();
+  else closeDiaryDetail();
 }
 
-async function openDiaryDetail(date) {
+async function openDiaryDetail(date, entryId = null, { restore = false, replace = false } = {}) {
   if (!date) return;
   closeAllSheets(true);
-  const wasOpen = state.detail.open;
-  const cached =
-    state.selectedDiary?.date === date ? state.selectedDiary : null;
-
-  state.detail.date = date;
-  els.diaryDetailTitle.textContent = formatShortDate(date);
-  els.diaryDetailFooter.innerHTML = "";
-  if (!wasOpen) pushDiaryDetailHistory();
-  showDiaryDetailPage();
-
-  if (cached) {
-    renderDiaryDetail(cached);
-  } else {
-    els.diaryDetailBody.innerHTML =
-      '<div class="sheet-loading"><span></span>正在翻开这一天…</div>';
+  const prior = history.state?.yiyeDiary;
+  if (!restore && (prior?.date !== date || prior.entryId !== entryId)) {
+    const next = { date, entryId, fromDay: Boolean(entryId && prior?.date === date && !prior.entryId) };
+    if (replace) history.replaceState({ yiyeDiary: next }, "");
+    else history.pushState({ yiyeDiary: next }, "");
   }
-
+  state.detail.date = date;
+  state.detail.diary = null;
+  els.diaryDetailTitle.textContent = formatLongDate(date);
+  els.diaryDetailFooter.innerHTML = "";
+  els.diaryDetailBody.innerHTML = '<div class="sheet-loading"><span></span>正在打开日记…</div>';
+  showDiaryDetailPage();
   const requestId = ++state.detail.requestId;
-  state.detail.loading = true;
   try {
-    const data = await request(`/diaries/${date}`);
+    const data = await request(entryId ? `/diaries/entries/${entryId}` : `/diaries/${date}/entries`);
     if (requestId !== state.detail.requestId) return;
-    state.detail.diary = data.diary;
-    if (state.selectedDate === date) state.selectedDiary = data.diary;
-    renderDiaryDetail(data.diary);
+    if (entryId) renderDiaryDetail(data.diary);
+    else renderDiaryDay(data);
   } catch (error) {
     if (requestId !== state.detail.requestId || error.status === 401) return;
-    if (!cached) {
-      els.diaryDetailBody.innerHTML = `
-        <div class="empty-day-card">
-          <span class="empty-day-mark"><svg class="icon"><use href="#i-book"></use></svg></span>
-          <h3>这一天还没有日记</h3>
-          <p>${escapeHtml(error.message)}</p>
-          <div class="empty-actions">
-            <button class="small-button small-button--primary" type="button" data-write-day="${date}">写这一天的日记</button>
-          </div>
-        </div>
-      `;
-    }
-  } finally {
-    if (requestId === state.detail.requestId) state.detail.loading = false;
+    els.diaryDetailBody.innerHTML = `
+      <div class="empty-day-card">
+        <h3>暂时无法打开日记</h3>
+        <p>${escapeHtml(error.message)}</p>
+        <button class="small-button" type="button" data-retry-day>再试一次</button>
+      </div>
+    `;
   }
+}
+
+function renderDiaryDay({ date, entries, can_generate: canGenerate }) {
+  const groups = [["ai", "AI 日记"], ["manual", "手写日记"]];
+  els.diaryDetailBody.innerHTML = groups.map(([source, label]) => {
+    const items = entries.filter((entry) => entry.source === source);
+    return `
+      <section class="diary-day-group">
+        <h2>${label} <span>${items.length}</span></h2>
+        ${items.length ? items.map((entry) => `
+          <button class="search-result" type="button" data-entry-id="${Number(entry.id)}" data-entry-date="${escapeHtml(date)}">
+            <span class="search-result-top">
+              <time>${escapeHtml(formatMessageTime(entry.created_at))}</time>
+              <span class="source-label">${escapeHtml(entry.mood)}</span>
+            </span>
+            <h3>${escapeHtml(entry.title)}</h3>
+            <p>${escapeHtml(textExcerpt(entry.content, 140))}</p>
+          </button>
+        `).join("") : '<p class="diary-day-empty">暂无日记</p>'}
+      </section>
+    `;
+  }).join("");
+  els.diaryDetailBody.scrollTop = 0;
+  els.diaryDetailFooter.innerHTML = date > state.time.logical_date ? "" : `
+    ${canGenerate ? `<button class="secondary-button day-generate-button" type="button" data-generate-day="${date}">生成 AI 日记</button>` : ""}
+    <button class="primary-button" type="button" data-write-day="${date}">写一篇</button>
+  `;
 }
 
 function renderDiaryDetail(diary) {
   state.detail.diary = diary;
-  els.diaryDetailTitle.textContent = formatShortDate(diary.date);
+  els.diaryDetailTitle.textContent = formatLongDate(diary.date);
   const memoryText = (diary.memory_summary || diary.summary || "").trim();
   const memoryIsAi = Boolean(diary.memory_summary);
   els.diaryDetailBody.innerHTML = `
-    <div class="diary-detail-date">${formatLongDate(diary.date)}</div>
     <h2 class="diary-detail-title">${escapeHtml(diary.title)}</h2>
     <div class="diary-detail-meta">
       <span class="detail-mood">${escapeHtml(diary.mood)}</span>
-      <span class="detail-meta-text">${diary.source === "manual" ? "你亲手写下" : "由当天对话整理"}</span>
-      ${diary.message_count ? `<span class="detail-meta-text">· ${diary.message_count} 条对话</span>` : ""}
+      <span class="detail-meta-text">${diary.source === "manual" ? "手写日记" : "由你的记录整理"}</span>
     </div>
     <div class="detail-illustration" aria-hidden="true"></div>
     <div class="detail-prose">
@@ -1371,13 +1147,13 @@ function renderDiaryDetail(diary) {
                 <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
                 记忆摘要
               </strong>
-              <span class="memory-test-badge">${memoryIsAi ? "测试中 · 仅你可见" : "手写短摘要"}</span>
+              <span class="memory-test-badge">${memoryIsAi ? "测试中 · 仅你可见" : "正文短摘要"}</span>
             </div>
             <p>${escapeHtml(memoryText)}</p>
             <small>${
               memoryIsAi
                 ? "这是给 AI 的极简长期记忆，帮助它记住重要习惯与偏好；测试结束后可以隐藏。"
-                : "手写日记暂用正文短摘要进入记忆库，不额外调用 AI；AI 整理后会替换为更精简的记忆。"
+                : "没有 AI 记忆时，使用正文的简短摘录。"
             }</small>
           </section>
         `
@@ -1385,14 +1161,14 @@ function renderDiaryDetail(diary) {
     }
     <div class="detail-source">
       <svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>
-      这篇日记仅你可见。${diary.source === "manual" ? "手动编辑后，AI 不会自动覆盖它。" : "它来自你当天的对话，你可以随时修改。"}
+      这篇日记仅你可见。
     </div>
   `;
   els.diaryDetailFooter.innerHTML = `
-    <button class="secondary-button" type="button" data-delete-diary="${diary.date}">
+    <button class="secondary-button" type="button" data-delete-diary="${Number(diary.id)}">
       删除
     </button>
-    <button class="primary-button" type="button" data-edit-diary="${diary.date}">
+    <button class="primary-button" type="button" data-edit-diary="${Number(diary.id)}">
       编辑这一页
       <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg>
     </button>
@@ -1451,8 +1227,11 @@ async function saveEditor(event) {
   showBusy("正在保存这一页…");
   els.editorSaveTop.disabled = true;
   try {
-    const data = await request(`/diaries/${state.editorDate}`, {
-      method: "PUT",
+    const editorEntry = state.editorDiary;
+    const opened = state.detail.open;
+    const target = editorEntry ? `/diaries/entries/${editorEntry.id}` : `/diaries/${state.editorDate}/entries`;
+    const data = await request(target, {
+      method: editorEntry ? "PUT" : "POST",
       body: JSON.stringify({
         title,
         content,
@@ -1463,11 +1242,10 @@ async function saveEditor(event) {
     const saved = data.diary;
     state.profile = null;
     state.selectedDate = saved.date;
-    state.selectedDiary = saved;
     await refreshDataAfterDiaryChange(saved.date, { openDate: saved.date });
     closeAllSheets(true);
     showToast("这一页已经保存");
-    await openDiaryDetail(saved.date);
+    await openDiaryDetail(saved.date, editorEntry && opened ? saved.id : null);
   } catch (error) {
     if (error.status !== 401) showToast(error.message);
   } finally {
@@ -1484,19 +1262,18 @@ async function generateDiary(date) {
   }
   state.isGenerating = true;
   closeAllSheets(true);
-  showBusy("正在把这一天的对话整理成日记…");
+  showBusy("正在整理你的记录…");
   try {
-    const data = await request(`/diaries/${date}/generate`, {
+    const data = await request(`/diaries/${date}/entries/generate`, {
       method: "POST",
       timeout: 120000,
     });
     const diary = data.diary;
     state.profile = null;
     state.selectedDate = diary.date;
-    state.selectedDiary = diary;
     await refreshDataAfterDiaryChange(diary.date, { openDate: diary.date });
     closeAllSheets(true);
-    showToast("这一天的对话已经整理成一页");
+    showToast("AI 日记已加入这一天");
     await openDiaryDetail(diary.date);
   } catch (error) {
     if (error.status !== 401) showToast(error.message);
@@ -1533,8 +1310,9 @@ async function refreshDataAfterDiaryChange(date, options = {}) {
   if (state.currentPage === "profile") state.profile = null;
 }
 
-async function deleteDiary(date) {
-  if (!date) return;
+async function deleteDiary(diary) {
+  if (!diary) return;
+  const { date, id } = diary;
   openConfirm({
     title: "删除这一页？",
     text: "日记会被删除，但这一天的对话仍会保留。你可以之后再重新整理。",
@@ -1543,10 +1321,10 @@ async function deleteDiary(date) {
       showBusy("正在删除这一页…");
       closeAllSheets();
       try {
-        await request(`/diaries/${date}`, { method: "DELETE" });
-        closeDiaryDetail(true);
+        await request(`/diaries/entries/${id}`, { method: "DELETE" });
+        if (history.state?.yiyeDiary?.fromDay) history.back();
+        else await openDiaryDetail(date, null, { replace: true });
         state.profile = null;
-        state.selectedDiary = null;
         await refreshDataAfterDiaryChange(date, { openDate: date });
         showToast("这一页已经删除");
       } catch (error) {
@@ -1781,7 +1559,6 @@ function renderProfile() {
     <div class="profile-hero">
       <span class="profile-avatar">${escapeHtml((user.nickname || "你").slice(0, 1))}</span>
       <div class="profile-copy">
-        <p class="eyebrow">PRIVATE SPACE</p>
         <h2>${escapeHtml(user.nickname)}</h2>
         <p>${escapeHtml(user.email)}</p>
       </div>
@@ -1803,17 +1580,6 @@ function renderProfile() {
         </span>
       </div>
       <button class="persona-card-action" type="button" data-open-persona>调整</button>
-    </section>
-
-    <section class="streak-card">
-      <div class="streak-copy">
-        <p class="eyebrow eyebrow--light">CURRENT STREAK</p>
-        <div class="streak-number">${formatNumber(stats.streak_days)}<span>天</span></div>
-        <p>慢慢写，也是在照顾自己。</p>
-      </div>
-      <div class="streak-visual" aria-hidden="true">
-        <svg class="icon"><use href="#i-leaf"></use></svg>
-      </div>
     </section>
 
     <div class="stats-strip">
@@ -1884,7 +1650,7 @@ function renderProfile() {
       <span>退出登录</span>
       <svg class="icon" aria-hidden="true"><use href="#i-logout"></use></svg>
     </button>
-    <p class="profile-footnote">一页 · AI DIARY v${escapeHtml(CONFIG.appVersion || "1.2.0")}</p>
+    <p class="profile-footnote">一页 · AI DIARY v${escapeHtml(CONFIG.appVersion || "1.3.0")}</p>
   `;
   refreshAndroidUpdateButton();
 
@@ -2146,19 +1912,12 @@ function viewportKeyboardVisible() {
 }
 
 function syncKeyboardModeFromViewport() {
-  const keyboardVisible = viewportKeyboardVisible();
-  const inputFocused = isTextEntryFocused();
-  if (keyboardVisible) {
-    state.keyboardWasVisible = true;
-    setKeyboardMode(true);
-    return;
+  const keyboardVisible = state.nativeKeyboardVisible ?? viewportKeyboardVisible();
+  if (!keyboardVisible && state.keyboardWasVisible && isTextEntryFocused()) {
+    document.activeElement.blur();
   }
-  if (inputFocused) {
-    if (state.keyboardWasVisible) setKeyboardMode(false);
-  } else {
-    setKeyboardMode(false);
-  }
-  state.keyboardWasVisible = false;
+  state.keyboardWasVisible = keyboardVisible;
+  setKeyboardMode(keyboardVisible || isTextEntryFocused());
 }
 
 /* Events */
@@ -2237,11 +1996,7 @@ function bindEvents() {
     }
   });
   document.addEventListener("focusout", () => {
-    setTimeout(() => {
-      if (!isTextEntryFocused() && !viewportKeyboardVisible()) {
-        setKeyboardMode(false);
-      }
-    }, 160);
+    setTimeout(syncKeyboardModeFromViewport, 160);
   });
   els.chatForm.addEventListener("submit", sendChat);
   els.micButton.addEventListener("click", toggleVoiceInput);
@@ -2249,8 +2004,6 @@ function bindEvents() {
   els.historyButton.addEventListener("click", openHistory);
 
   els.chatFeed.addEventListener("click", (event) => {
-    const prompt = event.target.closest("[data-prompt]");
-    if (prompt) fillPrompt(prompt.dataset.prompt);
     const summary = event.target.closest("[data-open-diary]");
     if (summary) openDiaryDetail(summary.dataset.openDiary);
     const retry = event.target.closest("[data-retry-chat]");
@@ -2290,33 +2043,14 @@ function bindEvents() {
   });
 
   els.selectedDay.addEventListener("click", (event) => {
-    const read = event.target.closest("[data-read-diary]");
-    if (read) {
-      openDiaryDetail(read.dataset.readDiary);
-      return;
-    }
-    const write = event.target.closest("[data-write-day]");
-    if (write) {
-      const date = write.dataset.writeDay;
-      const diary = state.selectedDiary?.date === date ? state.selectedDiary : null;
-      openEditor(date, diary);
-      return;
-    }
-    const generate = event.target.closest("[data-generate-day]");
-    if (generate) {
-      generateDiary(generate.dataset.generateDay);
-      return;
-    }
-    if (event.target.closest("[data-retry-selected]")) loadSelectedDay();
-    if (event.target.closest("[data-retry-search]")) {
-      const query = state.search.query;
-      if (query) {
-        performDiarySearch(query, ++state.search.requestId);
-      }
+    const entry = event.target.closest("[data-entry-id]");
+    if (entry) {
+      openDiaryDetail(entry.dataset.entryDate, Number(entry.dataset.entryId));
+    } else if (event.target.closest("[data-retry-search]") && state.search.query) {
+      performDiarySearch(state.search.query, ++state.search.requestId);
     }
   });
 
-  els.profileRefresh.addEventListener("click", () => loadProfile(true));
   els.profileContent.addEventListener("click", (event) => {
     if (event.target.closest("[data-retry-profile]")) loadProfile(true);
     if (event.target.closest("[data-open-persona]")) openPersonaEditor();
@@ -2336,7 +2070,7 @@ function bindEvents() {
       generateDiary(state.time.logical_date);
     } else if (action === "manual-diary") {
       closeAllSheets(true);
-      openEditor(state.time.logical_date, state.selectedDiary?.date === state.time.logical_date ? state.selectedDiary : null);
+      openEditor(state.time.logical_date);
     } else if (action === "history") {
       openHistory();
     }
@@ -2368,31 +2102,22 @@ function bindEvents() {
   els.diaryDetailBack.addEventListener("click", requestCloseDiaryDetail);
 
   els.diaryDetailBody.addEventListener("click", (event) => {
-    const write = event.target.closest("[data-write-day]");
-    if (write) {
-      openEditor(
-        write.dataset.writeDay,
-        state.detail.diary?.date === write.dataset.writeDay
-          ? state.detail.diary
-          : null
-      );
+    const entry = event.target.closest("[data-entry-id]");
+    if (entry) openDiaryDetail(entry.dataset.entryDate, Number(entry.dataset.entryId));
+    if (event.target.closest("[data-retry-day]")) {
+      const route = history.state?.yiyeDiary;
+      if (route) openDiaryDetail(route.date, route.entryId, { restore: true });
     }
   });
 
   els.diaryDetailFooter.addEventListener("click", (event) => {
-    const edit = event.target.closest("[data-edit-diary]");
-    if (edit) {
-      const diary =
-        state.detail.diary?.date === edit.dataset.editDiary
-          ? state.detail.diary
-          : state.selectedDiary?.date === edit.dataset.editDiary
-            ? state.selectedDiary
-            : null;
-      openEditor(edit.dataset.editDiary, diary);
-      return;
-    }
-    const deleteButton = event.target.closest("[data-delete-diary]");
-    if (deleteButton) deleteDiary(deleteButton.dataset.deleteDiary);
+    const diary = state.detail.diary;
+    const write = event.target.closest("[data-write-day]");
+    if (write) openEditor(write.dataset.writeDay);
+    const generate = event.target.closest("[data-generate-day]");
+    if (generate) generateDiary(generate.dataset.generateDay);
+    if (diary && event.target.closest("[data-edit-diary]")) openEditor(diary.date, diary);
+    if (diary && event.target.closest("[data-delete-diary]")) deleteDiary(diary);
   });
 
   els.moodOptions.addEventListener("click", (event) => {
@@ -2432,20 +2157,25 @@ function bindEvents() {
   });
 
   window.addEventListener("popstate", () => {
-    if (state.detail.open) {
-      state.detail.historyPushed = false;
+    const route = history.state?.yiyeDiary;
+    if (route && state.token && state.time) {
+      openDiaryDetail(route.date, route.entryId, { restore: true });
+    } else {
       closeDiaryDetail(true);
     }
   });
 
   const syncKeyboardLayout = () => syncKeyboardModeFromViewport();
+  window.addEventListener("yiye-keyboard", (event) => {
+    state.nativeKeyboardVisible = Boolean(event.visible);
+    syncKeyboardLayout();
+  });
   window.addEventListener("resize", syncKeyboardLayout);
   window.visualViewport?.addEventListener("resize", syncKeyboardLayout);
 
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      setKeyboardMode(false);
-    } else if (state.token) {
+    if (!document.hidden && state.token) {
+      syncKeyboardLayout();
       checkDayChange(false);
       checkAndroidUpdate();
       if (state.currentPage === "chat" && !state.isSending) {

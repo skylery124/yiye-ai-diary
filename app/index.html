@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#21372b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>一页 · AI 日记</title>
-    <link rel="stylesheet" href="./styles.css?v=1.2.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.3.0" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true">
@@ -202,18 +202,11 @@
       <main class="app-main" id="appMain">
         <section class="page chat-page is-active" id="pageChat" data-page="chat">
           <header class="page-header chat-header">
-            <div>
-              <p class="eyebrow" id="chatEyebrow">正在同步今天</p>
-              <h1>和今天聊聊</h1>
-            </div>
+            <time id="chatEyebrow"></time>
             <button class="icon-button" type="button" id="historyButton" aria-label="查看历史对话">
               <svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>
             </button>
           </header>
-          <div class="day-boundary">
-            <span>每天凌晨 04:00 开始新的一天</span>
-            <i></i>
-          </div>
           <div class="chat-feed" id="chatFeed">
             <div class="feed-loading"><span></span>正在打开今天这一页…</div>
           </div>
@@ -286,22 +279,11 @@
               </div>
             </section>
 
-            <section class="selected-day" id="selectedDay">
-              <div class="selected-loading"><span></span>正在翻到这一天…</div>
-            </section>
+            <section class="selected-day" id="selectedDay" hidden></section>
           </div>
         </section>
 
         <section class="page profile-page" id="pageProfile" data-page="profile">
-          <header class="page-header">
-            <div>
-              <p class="eyebrow">PRIVATE SPACE</p>
-              <h1>我的主页</h1>
-            </div>
-            <button class="icon-button" type="button" id="profileRefresh" aria-label="刷新资料">
-              <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
-            </button>
-          </header>
           <div class="page-scroll profile-scroll" id="profileContent">
             <div class="feed-loading"><span></span>正在整理你的记录…</div>
           </div>
@@ -565,7 +547,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=1.2.0"></script>
-    <script src="./app.js?v=1.2.0"></script>
+    <script src="./config.js?v=1.3.0"></script>
+    <script src="./app.js?v=1.3.0"></script>
   </body>
 </html>

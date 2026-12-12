@@ -10,7 +10,6 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -61,7 +60,7 @@ class ChatMessage(Base):
 
 
 class Diary(Base):
-    __tablename__ = "diaries"
+    __tablename__ = "diary_entries"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(
@@ -76,6 +75,7 @@ class Diary(Base):
     tags_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="ai")
     ai_model: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    last_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=utcnow, onupdate=utcnow
@@ -84,8 +84,8 @@ class Diary(Base):
     user: Mapped[User] = relationship(back_populates="diaries")
 
     __table_args__ = (
-        UniqueConstraint("user_id", "logical_date", name="uq_diary_user_date"),
-        Index("ix_diary_user_date", "user_id", "logical_date"),
+        Index("ix_diary_entry_user_date", "user_id", "logical_date"),
+        {"sqlite_autoincrement": True},
     )
 
 

@@ -319,7 +319,7 @@ def admin_system(
     )
     base_host = urlparse(settings.ai_base_url).hostname or "unknown"
     return {
-        "version": "1.2.0",
+        "version": "1.3.0",
         "environment": settings.app_env,
         "server_time": local_now().isoformat(),
         "next_rollover": next_rollover().isoformat(),

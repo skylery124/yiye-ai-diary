@@ -69,9 +69,6 @@ def run_schema_migrations() -> None:
         "users": {
             "persona_json": "TEXT NOT NULL DEFAULT '{}'",
         },
-        "diaries": {
-            "memory_summary": "TEXT NOT NULL DEFAULT ''",
-        },
     }
 
     with engine.begin() as connection:
@@ -95,3 +92,17 @@ def run_schema_migrations() -> None:
                 logger.info(
                     "schema migration added %s.%s", table_name, column_name
                 )
+
+        if {"diaries", "diary_entries"} <= existing_tables and connection.exec_driver_sql(
+            "PRAGMA user_version"
+        ).scalar_one() < 1:
+            legacy_columns = {column["name"] for column in inspector.get_columns("diaries")}
+            memory = "memory_summary" if "memory_summary" in legacy_columns else "''"
+            result = connection.exec_driver_sql(
+                "INSERT INTO diary_entries (id, user_id, logical_date, title, content, summary, "
+                "memory_summary, mood, tags_json, source, ai_model, created_at, updated_at) "
+                "SELECT id, user_id, logical_date, title, content, summary, "
+                f"{memory}, mood, tags_json, source, ai_model, created_at, updated_at FROM diaries"
+            )
+            connection.exec_driver_sql("PRAGMA user_version = 1")
+            logger.info("schema migration copied %s legacy diaries", result.rowcount)

@@ -14,7 +14,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .admin_api import router as admin_router
-from .ai_client import AIServiceError, converse
+from .ai_client import AIServiceError, NoDiaryMaterialError, converse
 from .android_releases import router as android_release_router
 from .config import settings
 from .database import (
@@ -115,7 +115,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title=settings.api_title,
-    version="1.2.0",
+    version="1.3.0",
     lifespan=lifespan,
     docs_url="/docs" if settings.app_env != "production" else None,
     redoc_url=None,
@@ -136,7 +136,7 @@ app.include_router(android_release_router)
 
 @app.get("/healthz")
 def healthz() -> dict:
-    return {"ok": True, "service": settings.app_name, "version": "1.2.0"}
+    return {"ok": True, "service": settings.app_name, "version": "1.3.0"}
 
 
 @app.get("/v1/time")
@@ -250,7 +250,7 @@ def get_chat(
         select(Diary).where(
             Diary.user_id == user.id,
             Diary.logical_date == logical_date,
-        )
+        ).order_by(Diary.id.desc()).limit(1)
     )
     return {
         "date": logical_date,
@@ -260,6 +260,7 @@ def get_chat(
         "has_diary": diary is not None,
         "diary": (
             {
+                "id": diary.id,
                 "date": diary.logical_date,
                 "title": diary.title,
                 "summary": diary.summary,
@@ -397,7 +398,7 @@ def diary_calendar(
             select(Diary).where(
                 Diary.user_id == user.id,
                 Diary.logical_date.like(f"{prefix}%"),
-            )
+            ).order_by(Diary.id.desc())
         ).all()
     )
     message_counts = dict(
@@ -411,9 +412,10 @@ def diary_calendar(
         ).all()
     )
 
-    events = []
+    events = {}
     for diary in diaries:
-        events.append(
+        event = events.setdefault(
+            diary.logical_date,
             {
                 "date": diary.logical_date,
                 "has_diary": True,
@@ -422,15 +424,18 @@ def diary_calendar(
                 "source": diary.source,
                 "has_chat": int(message_counts.get(diary.logical_date) or 0) > 0,
                 "message_count": int(message_counts.get(diary.logical_date) or 0),
+                "diary_count": 0,
+                "moods": [],
             }
         )
+        event["diary_count"] += 1
+        if diary.mood not in event["moods"]:
+            event["moods"].append(diary.mood)
 
-    diary_dates = {item.logical_date for item in diaries}
     for day, count in message_counts.items():
-        if day in diary_dates:
+        if day in events:
             continue
-        events.append(
-            {
+        events[day] = {
                 "date": day,
                 "has_diary": False,
                 "title": None,
@@ -438,11 +443,11 @@ def diary_calendar(
                 "source": None,
                 "has_chat": int(count) > 0,
                 "message_count": int(count),
-            }
-        )
+                "diary_count": 0,
+                "moods": [],
+        }
 
-    events.sort(key=lambda item: item["date"])
-    return {"month": month, "events": events}
+    return {"month": month, "events": [events[day] for day in sorted(events)]}
 
 
 def _search_excerpt(content: str, needle: str) -> str:
@@ -481,7 +486,7 @@ def search_diaries(
                     Diary.mood.contains(needle, autoescape=True),
                 ),
             )
-            .order_by(Diary.logical_date.desc())
+            .order_by(Diary.logical_date.desc(), Diary.id.desc())
             .limit(limit)
         ).all()
     )
@@ -489,6 +494,7 @@ def search_diaries(
         "query": needle,
         "items": [
             {
+                "id": item.id,
                 "date": item.logical_date,
                 "title": item.title,
                 "mood": item.mood,
@@ -501,16 +507,131 @@ def search_diaries(
     }
 
 
-def _get_diary_or_404(db: Session, user_id: int, logical_date: str) -> Diary:
-    diary = db.scalar(
+def _day_entries(db: Session, user_id: int, logical_date: str):
+    return db.scalars(
         select(Diary).where(
             Diary.user_id == user_id,
             Diary.logical_date == logical_date,
-        )
+        ).order_by(Diary.id.desc())
     )
+
+
+def _get_diary_or_404(db: Session, user_id: int, logical_date: str, *, writing: bool = False) -> Diary:
+    entries = _day_entries(db, user_id, logical_date).fetchmany(2)
+    diary = entries[0] if entries else None
     if diary is None:
         raise HTTPException(status_code=404, detail="这一天还没有日记")
+    if writing and len(entries) > 1:
+        raise HTTPException(409, "这一天有多篇日记，请升级应用后再修改")
     return diary
+
+
+def _get_owned_entry(db: Session, user_id: int, entry_id: int) -> Diary:
+    diary = db.scalar(select(Diary).where(Diary.id == entry_id, Diary.user_id == user_id))
+    if diary is None:
+        raise HTTPException(404, "找不到这篇日记")
+    return diary
+
+
+def _validate_diary_day(logical_date: str, *, writing: bool = False) -> None:
+    try:
+        target_day = parse_iso_date(logical_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="日期格式应为 YYYY-MM-DD") from exc
+    if target_day.isoformat() != logical_date:
+        raise HTTPException(422, "日期格式应为 YYYY-MM-DD")
+    if writing and target_day > current_logical_date():
+        raise HTTPException(400, "还不能写给未来的日记")
+
+
+def _save_entry(db: Session, diary: Diary, payload: DiaryPutIn) -> dict:
+    if diary.title != payload.title or diary.content != payload.content:
+        diary.memory_summary = ""
+    diary.title = payload.title
+    diary.content = payload.content
+    diary.summary = " ".join(payload.content.split())[:110]
+    diary.mood = payload.mood
+    diary.tags_json = json.dumps(payload.tags, ensure_ascii=False)
+    db.add(diary)
+    db.commit()
+    db.refresh(diary)
+    return {"diary": diary_to_dict(diary, count_messages_for_day(db, diary.user_id, diary.logical_date))}
+
+
+@app.get("/v1/diaries/{logical_date}/entries")
+def list_diary_entries(
+    logical_date: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    _validate_diary_day(logical_date)
+    entries = _day_entries(db, user.id, logical_date).all()
+    has_user_records = db.scalar(
+        select(ChatMessage.id).where(
+            ChatMessage.user_id == user.id,
+            ChatMessage.logical_date == logical_date,
+            ChatMessage.role == "user",
+            ChatMessage.id > max((item.last_message_id or 0 for item in entries if item.source == "ai"), default=0),
+        ).limit(1)
+    ) is not None
+    return {
+        "date": logical_date,
+        "entries": [
+            {
+                "id": diary.id,
+                "title": diary.title,
+                "content": diary.content[:141],
+                "source": diary.source,
+                "mood": diary.mood,
+                "created_at": iso_utc(diary.created_at),
+            }
+            for diary in entries
+        ],
+        "can_generate": has_user_records,
+    }
+
+
+@app.post("/v1/diaries/{logical_date}/entries", status_code=201)
+def create_diary_entry(
+    logical_date: str,
+    payload: DiaryPutIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    _validate_diary_day(logical_date, writing=True)
+    return _save_entry(db, Diary(user_id=user.id, logical_date=logical_date, source="manual"), payload)
+
+
+@app.get("/v1/diaries/entries/{entry_id}")
+def get_diary_entry(
+    entry_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    diary = _get_owned_entry(db, user.id, entry_id)
+    return {"diary": diary_to_dict(diary, count_messages_for_day(db, user.id, diary.logical_date))}
+
+
+@app.put("/v1/diaries/entries/{entry_id}")
+def update_diary_entry(
+    entry_id: int,
+    payload: DiaryPutIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return _save_entry(db, _get_owned_entry(db, user.id, entry_id), payload)
+
+
+@app.delete("/v1/diaries/entries/{entry_id}")
+def delete_diary_entry(
+    entry_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    diary = _get_owned_entry(db, user.id, entry_id)
+    db.delete(diary)
+    db.commit()
+    return {"deleted": True, "id": entry_id}
 
 
 @app.get("/v1/diaries/{logical_date}")
@@ -539,55 +660,15 @@ def put_diary(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
+    _validate_diary_day(logical_date, writing=True)
     try:
-        target_day = parse_iso_date(logical_date)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="日期格式应为 YYYY-MM-DD") from exc
-    if target_day > current_logical_date():
-        raise HTTPException(status_code=400, detail="还不能写给未来的日记")
-
-    diary = db.scalar(
-        select(Diary).where(
-            Diary.user_id == user.id,
-            Diary.logical_date == logical_date,
-        )
-    )
-    summary = " ".join(payload.content.split())[:110]
-    tags_json = json.dumps(payload.tags, ensure_ascii=False)
-
-    if diary is None:
-        diary = Diary(
-            user_id=user.id,
-            logical_date=logical_date,
-            title=payload.title,
-            content=payload.content,
-            summary=summary,
-            memory_summary="",
-            mood=payload.mood or "平静",
-            tags_json=tags_json,
-            source="manual",
-        )
-        db.add(diary)
-    else:
-        content_changed = diary.title != payload.title or diary.content != payload.content
-        diary.title = payload.title
-        diary.content = payload.content
-        diary.summary = summary
-        if content_changed:
-            diary.memory_summary = ""
-        diary.mood = payload.mood or "平静"
-        diary.tags_json = tags_json
-        diary.source = "manual"
-        diary.updated_at = datetime.utcnow()
-
-    db.commit()
-    db.refresh(diary)
-    return {
-        "diary": diary_to_dict(
-            diary,
-            count_messages_for_day(db, user.id, logical_date),
-        )
-    }
+        diary = _get_diary_or_404(db, user.id, logical_date, writing=True)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        diary = Diary(user_id=user.id, logical_date=logical_date)
+    diary.source = "manual"
+    return _save_entry(db, diary, payload)
 
 
 @app.delete("/v1/diaries/{logical_date}")
@@ -596,7 +677,7 @@ def delete_diary(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    diary = _get_diary_or_404(db, user.id, logical_date)
+    diary = _get_diary_or_404(db, user.id, logical_date, writing=True)
     db.delete(diary)
     db.commit()
     return {"deleted": True, "date": logical_date}
@@ -605,20 +686,26 @@ def delete_diary(
 @app.post("/v1/diaries/{logical_date}/generate")
 async def generate_diary_route(
     logical_date: str,
-    force: bool = Query(default=False),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    try:
-        target_day = parse_iso_date(logical_date)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="日期格式应为 YYYY-MM-DD") from exc
-    if target_day > current_logical_date():
-        raise HTTPException(status_code=400, detail="这一天还没有到来")
+    return await _generate_entry(db, user, logical_date, append=False)
 
+
+@app.post("/v1/diaries/{logical_date}/entries/generate", status_code=201)
+async def generate_diary_entry(
+    logical_date: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return await _generate_entry(db, user, logical_date, append=True)
+
+
+async def _generate_entry(db: Session, user: User, logical_date: str, *, append: bool) -> dict:
+    _validate_diary_day(logical_date, writing=True)
     try:
-        diary = await generate_diary_for_day(db, user, logical_date, force=force)
-    except NoChatMessagesError as exc:
+        diary = await generate_diary_for_day(db, user, logical_date, append=append)
+    except (NoChatMessagesError, NoDiaryMaterialError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ManualDiaryConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -6,12 +6,11 @@ import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
-from typing import Iterable
 
 from sqlalchemy import distinct, func, select
 from sqlalchemy.orm import Session
 
-from .ai_client import AIResult, AIServiceError, generate_diary
+from .ai_client import AIResult, AIServiceError, NoDiaryMaterialError, generate_diary
 from .config import settings
 from .models import AiUsage, ChatMessage, Diary, User
 from .time_utils import current_logical_date
@@ -193,23 +192,6 @@ def count_messages_for_day(db: Session, user_id: int, logical_date: str) -> int:
     )
 
 
-def build_transcript(
-    messages: Iterable[ChatMessage],
-    max_chars: int = 24000,
-    assistant_label: str = "一页",
-) -> str:
-    lines: list[str] = []
-    total = 0
-    for item in messages:
-        label = "用户" if item.role == "user" else assistant_label
-        line = f"{label}：{item.content.strip()}"
-        if total + len(line) > max_chars:
-            break
-        lines.append(line)
-        total += len(line)
-    return "\n".join(lines)
-
-
 def build_memory_context(
     db: Session,
     user_id: int,
@@ -222,7 +204,7 @@ def build_memory_context(
         db.scalars(
             select(Diary)
             .where(Diary.user_id == user_id)
-            .order_by(Diary.logical_date.desc())
+            .order_by(Diary.logical_date.desc(), Diary.id.desc())
             .limit(limit)
         ).all()
     )
@@ -256,39 +238,53 @@ async def generate_diary_for_day(
     user: User,
     logical_date: str,
     *,
-    force: bool = False,
+    append: bool = False,
+    automatic: bool = False,
 ) -> Diary:
     async with DIARY_GENERATION_LOCK:
-        messages = list(
-            db.scalars(
-                select(ChatMessage)
-                .where(
-                    ChatMessage.user_id == user.id,
-                    ChatMessage.logical_date == logical_date,
-                )
-                .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
-            ).all()
+        day_scope = (Diary.user_id == user.id, Diary.logical_date == logical_date)
+        existing_entries = db.scalars(
+            select(Diary).where(*day_scope).order_by(Diary.id.desc()).limit(2)
+        ).all()
+        existing = existing_entries[0] if existing_entries and not append else None
+        if existing and (len(existing_entries) > 1 or existing.source == "manual"):
+            raise ManualDiaryConflictError("请使用新版应用管理这一天的日记")
+        if automatic and db.scalar(select(Diary.id).where(*day_scope, Diary.source == "ai").limit(1)):
+            raise NoChatMessagesError("这一天已有 AI 日记")
+        cursor = (
+            db.scalar(select(func.max(Diary.last_message_id)).where(*day_scope, Diary.source == "ai"))
+            if append else None
         )
-        if not messages:
-            raise NoChatMessagesError("这一天还没有可以整理的对话")
-
-        existing = db.scalar(
-            select(Diary).where(
-                Diary.user_id == user.id,
-                Diary.logical_date == logical_date,
+        messages = db.scalars(
+            select(ChatMessage)
+            .where(
+                ChatMessage.user_id == user.id,
+                ChatMessage.logical_date == logical_date,
+                ChatMessage.role == "user",
+                ChatMessage.id > (cursor or 0),
             )
+            .order_by(ChatMessage.id.asc())
         )
-        if existing and existing.source == "manual" and not force:
-            raise ManualDiaryConflictError("这篇日记已经手动编辑过，不能自动覆盖")
+        records = []
+        remaining = 24_000
+        last_message_id = None
+        for message in messages:
+            record = message.content.strip()
+            if not record:
+                continue
+            if len(record) + 1 > remaining and records:
+                break
+            records.append(record[:remaining - 1])
+            remaining -= len(records[-1]) + 1
+            last_message_id = message.id
+        if not records:
+            raise NoChatMessagesError("这一天还没有新的用户记录可以整理")
 
         try:
             generated, result = await generate_diary(
                 user.nickname,
                 logical_date,
-                build_transcript(
-                    messages,
-                    assistant_label=persona_for_user(user)["name"],
-                ),
+                "\n".join(records),
             )
         except AIServiceError as exc:
             record_usage(
@@ -312,6 +308,7 @@ async def generate_diary_for_day(
                 tags_json=json.dumps(generated["tags"], ensure_ascii=False),
                 source="ai",
                 ai_model=result.model,
+                last_message_id=last_message_id,
             )
             db.add(existing)
         else:
@@ -323,6 +320,7 @@ async def generate_diary_for_day(
             existing.tags_json = json.dumps(generated["tags"], ensure_ascii=False)
             existing.source = "ai"
             existing.ai_model = result.model
+            existing.last_message_id = last_message_id
             existing.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
         db.commit()
@@ -357,6 +355,7 @@ async def auto_generate_missing_diaries(db: Session) -> int:
             select(distinct(ChatMessage.logical_date))
             .where(
                 ChatMessage.user_id == user.id,
+                ChatMessage.role == "user",
                 ChatMessage.logical_date < today.isoformat(),
                 ChatMessage.logical_date >= cutoff.isoformat(),
             )
@@ -369,6 +368,7 @@ async def auto_generate_missing_diaries(db: Session) -> int:
             db.scalars(
                 select(Diary.logical_date).where(
                     Diary.user_id == user.id,
+                    Diary.source == "ai",
                     Diary.logical_date.in_(date_rows),
                 )
             ).all()
@@ -378,9 +378,9 @@ async def auto_generate_missing_diaries(db: Session) -> int:
             if logical_date in diary_dates:
                 continue
             try:
-                await generate_diary_for_day(db, user, logical_date)
+                await generate_diary_for_day(db, user, logical_date, append=True, automatic=True)
                 generated_count += 1
-            except (NoChatMessagesError, ManualDiaryConflictError):
+            except (NoChatMessagesError, NoDiaryMaterialError):
                 continue
             except AIServiceError as exc:
                 logger.warning(
@@ -424,7 +424,7 @@ def get_profile(db: Session, user: User) -> dict:
     )
     memory_days = int(
         db.scalar(
-            select(func.count(Diary.id)).where(
+            select(func.count(distinct(Diary.logical_date))).where(
                 Diary.user_id == user.id,
                 (
                     (Diary.memory_summary != "")
@@ -511,7 +511,7 @@ def get_profile(db: Session, user: User) -> dict:
     latest_diary = db.scalar(
         select(Diary)
         .where(Diary.user_id == user.id)
-        .order_by(Diary.logical_date.desc())
+        .order_by(Diary.logical_date.desc(), Diary.id.desc())
         .limit(1)
     )
 
