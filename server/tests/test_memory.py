@@ -142,7 +142,7 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("日常作息与生活节奏", prompt)
         self.assertIn("情景对话参考", prompt)
         self.assertIn("用户说“今天好累”", prompt)
-        self.assertIn("拆成 1—3 条短消息", prompt)
+        self.assertIn("只发一条短消息", prompt)
 
     def test_classical_persona_has_character_and_conversation_modes(self) -> None:
         persona = normalise_persona(
@@ -158,7 +158,7 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("旧时光", prompt)
         self.assertIn("用户问实际问题时，先给清楚答案", prompt)
         self.assertIn("想解决：问清目标、限制和已经试过的办法", prompt)
-        self.assertIn("你想让我先听着，还是一起想办法", prompt)
+        self.assertIn("不要机械问“你想让我先听着，还是一起想办法”", prompt)
         self.assertIn("【人物卡】", prompt)
         self.assertIn("【诚实与边界】", prompt)
         self.assertIn("不进行恋爱、性暗示或排他关系的角色扮演", prompt)
