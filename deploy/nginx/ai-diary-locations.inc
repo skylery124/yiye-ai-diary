@@ -77,7 +77,7 @@ location = /ai-diary/api/v1/android-releases/publish {
 location ^~ /ai-diary/api/ {
     limit_req zone=yiye_api burst=30 nodelay;
     limit_req_status 429;
-    client_max_body_size 256k;
+    client_max_body_size 3m;
     proxy_pass http://127.0.0.1:18080/;
     proxy_http_version 1.1;
     proxy_set_header Host $host;

@@ -4,13 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#1f342a" />
-    <title>一页 · 运营后台</title>
-    <link rel="stylesheet" href="./admin.css" />
+    <title>登录 · 一页运营后台</title>
+    <link rel="stylesheet" href="./admin.css?v=1.2.1" />
   </head>
   <body>
     <div class="grain" aria-hidden="true"></div>
 
-    <section class="login-view" id="loginView">
+    <section class="login-view">
       <div class="login-art">
         <div class="login-orbit" aria-hidden="true"></div>
         <div class="login-brand">
@@ -28,7 +28,7 @@
         <div class="login-copy">
           <p>YIYE · OPERATIONS</p>
           <h1>照看每一页，<br /><em>不打扰每个故事。</em></h1>
-          <span>用户与用量在这里，日记内容保持克制。</span>
+          <span>用户、对话、总结与额度在这里，只对管理员开放。</span>
         </div>
         <div class="login-status">
           <i></i>
@@ -42,7 +42,7 @@
           <div class="login-form-heading">
             <span>管理员入口</span>
             <h2>登录后台</h2>
-            <p>仅限服务器管理者使用</p>
+            <p>验证通过后进入独立控制台页面</p>
           </div>
           <label>
             <span>管理员账号</span>
@@ -72,104 +72,15 @@
           <p class="login-error" id="loginError" role="alert"></p>
           <button class="login-button" type="submit" id="loginButton">
             进入运营后台
-            <span>↗</span>
+            <span>→</span>
           </button>
           <p class="login-footnote">
-            后台账号独立于 App 用户账号。API Key 只在服务端环境变量中保存。
+            后台账号独立于 App 用户账号。API Key、签名密钥和服务器凭据不会显示在页面上。
           </p>
         </form>
       </div>
     </section>
 
-    <section class="admin-view" id="adminView" hidden>
-      <aside class="sidebar">
-        <div class="sidebar-brand">
-          <span class="brand-mark">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M20.2 3.8C13 4.5 7.2 7.5 5 11.8c-1.5 3-.6 5.7 1.7 7.2 2.4 1.6 5.8.7 7.9-2 2.4-3.1 3.4-7.5 3.5-12.3 0-.4 0-.7.1-.9Z" />
-              <path d="M4.3 19.8c2.1-4.4 6-7.8 11.1-9.8" />
-            </svg>
-          </span>
-          <span><strong>一页</strong><small>操作台</small></span>
-        </div>
-
-        <nav class="side-nav" aria-label="后台导航">
-          <button class="side-link is-active" type="button" data-page="overview">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
-              <rect x="13.5" y="3.5" width="7" height="7" rx="2" />
-              <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
-              <rect x="13.5" y="13.5" width="7" height="7" rx="2" />
-            </svg>
-            <span>概览</span>
-          </button>
-          <button class="side-link" type="button" data-page="users">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="9" cy="8" r="3.2" />
-              <path d="M2.8 19.5c.5-3.4 2.8-5.3 6.2-5.3s5.7 1.9 6.2 5.3M16 5.2a3.1 3.1 0 0 1 0 5.8M17 14.6c2.3.4 3.8 2 4.2 4.9" />
-            </svg>
-            <span>用户</span>
-          </button>
-          <button class="side-link" type="button" data-page="diaries">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M2.8 4.2h5.6a3.4 3.4 0 0 1 3.4 3.4v13a2.8 2.8 0 0 0-2.8-2.8H2.8Z" />
-              <path d="M21.2 4.2h-5.6a3.4 3.4 0 0 0-3.4 3.4v13a2.8 2.8 0 0 1 2.8-2.8h6.2Z" />
-            </svg>
-            <span>日记</span>
-          </button>
-          <button class="side-link" type="button" data-page="system">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="12" r="3.1" />
-              <path d="M19.3 13.8c.1-.6.1-1.2 0-1.8l2-1.5-2-3.4-2.4.9c-.5-.4-1-.8-1.6-1l-.4-2.5h-4l-.4 2.5c-.6.2-1.1.6-1.6 1l-2.4-.9-2 3.4 2 1.5a8 8 0 0 0 0 1.8l-2 1.5 2 3.4 2.4-.9c.5.4 1 .8 1.6 1l.4 2.5h4l.4-2.5c.6-.2 1.1-.6 1.6-1l2.4.9 2-3.4Z" />
-            </svg>
-            <span>系统</span>
-          </button>
-        </nav>
-
-        <div class="sidebar-foot">
-          <div class="service-pill"><i></i><span>服务运行中</span></div>
-          <p>YIYE ADMIN · V1.0</p>
-        </div>
-      </aside>
-
-      <div class="admin-main">
-        <header class="topbar">
-          <div>
-            <p class="topbar-eyebrow">YIYE OPERATIONS</p>
-            <h1 id="pageTitle">运营概览</h1>
-          </div>
-          <div class="topbar-actions">
-            <button class="icon-button" type="button" id="refreshButton" aria-label="刷新数据">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7" />
-              </svg>
-            </button>
-            <span class="admin-avatar">监</span>
-            <div class="admin-meta">
-              <strong id="adminName">admin</strong>
-              <small id="logicalDate">正在同步服务器时间</small>
-            </div>
-            <button class="logout-button" type="button" id="logoutButton">退出</button>
-          </div>
-        </header>
-
-        <main class="page-content" id="pageContent"></main>
-      </div>
-    </section>
-
-    <div class="toast" id="toast" role="status" aria-live="polite"></div>
-
-    <template id="statCardTemplate">
-      <article class="stat-card">
-        <span class="stat-icon"></span>
-        <div>
-          <p class="stat-label"></p>
-          <strong class="stat-value"></strong>
-          <small class="stat-note"></small>
-        </div>
-      </article>
-    </template>
-
-    <script src="./admin.js"></script>
+    <script src="./login.js?v=1.2.1"></script>
   </body>
 </html>

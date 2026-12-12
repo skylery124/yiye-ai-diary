@@ -2,7 +2,7 @@
 
 一款以对话为入口的 AI 日记 Android 应用。用户与 AI 聊天，系统按逻辑日沉淀对话，并可将当天内容整理成日记；也支持手写、修改和删除日记。
 
-开发版本：`1.3.0`。已发布版本见 GitHub Releases。
+App 开发版本：`1.4.0`；后端：`1.5.1`；运营后台：`1.2.1`。已发布版本见 GitHub Releases。
 
 - App API：`https://47.118.55.141/ai-diary/api/v1`
 - 运营后台：`https://47.118.55.141/ai-diary/admin/`
@@ -15,7 +15,9 @@
 
 - 邮箱注册、登录、JWT 登录态持久化。
 - 「对话 / 日记 / 我的」三栏底部导航。
-- 聊天输入框空时显示语音和更多操作；输入文字后切换为发送按钮。
+- 聊天输入框空时显示语音和更多操作；输入文字或添加附件后切换为发送按钮。
+- 支持在输入框下方直接展开「相册 / 文件」，图片压缩后加入对话，文本文件读取摘要供 AI 理解。
+- 每次登录进入 App 或从后台回到前台时自动检查新版；发现更新后下载、校验，并直接打开 Android 系统安装界面。
 - AI 对话由服务端代理 DeepSeek，API Key 不进入手机端。
 - 以凌晨 `04:00` 为逻辑日边界，聊天、日记和日历统一按该规则归档。
 - 完整月历、日期选择、聊天与日记标记。
@@ -24,9 +26,10 @@
 - 在「我的」中设置 AI 名称、性格与表达方式；对话使用最近日记的精简记忆。
 - AI 日记包含用户阅读的正文、情绪和精简记忆摘要；测试阶段展示记忆摘要，可在 `app/config.js` 中关闭。
 - 日历以颜色标记日记心情，支持搜索标题、正文、标签和心情，并在独立页面阅读日记。
-- 输入时隐藏底部导航，键盘关闭后恢复。
+- 输入时隐藏底部导航，键盘关闭后恢复；写日记和整理日记均为独立全屏页面。
 - 个人主页展示连续记录、日记数量、对话天数、近 7 天活动和模型连接状态。
-- 运营后台支持管理员登录、用户检索、用户停用/恢复、日记元数据、系统状态和 AI 错误查看。
+- 每个用户默认获得 `100,000` Token 的 AI 使用额度；额度耗尽后停止新的 AI 对话与日记生成，管理员可随时调整。
+- 管理员登录后进入独立控制台页面，可检索用户、停用/恢复账号、调整额度，并查看用户聊天、日记正文、用户摘要、记忆库摘要、AI 调用流水和系统状态。
 - 每日自动补生成上一个逻辑日的日记，最多补齐 7 天。
 
 ## 技术架构
@@ -149,26 +152,26 @@ npx cap sync android
 Push-Location android
 .\gradlew.bat assembleRelease
 Pop-Location
-Copy-Item android\app\build\outputs\apk\release\app-release.apk dist\yiye-1.3.0-release.apk -Force
+Copy-Item android\app\build\outputs\apk\release\app-release.apk dist\yiye-1.4.0-release.apk -Force
 ```
 
 验证签名：
 
 ```powershell
-& "$env:LOCALAPPDATA\Android\Sdk\build-tools\<版本>\apksigner.bat" verify --verbose --print-certs dist\yiye-1.3.0-release.apk
+& "$env:LOCALAPPDATA\Android\Sdk\build-tools\<版本>\apksigner.bat" verify --verbose --print-certs dist\yiye-1.4.0-release.apk
 ```
 
 当前 APK 使用 APK Signature Scheme v2 签名。
 
 ## Android 自动发布
 
-从私有仓库的 [GitHub Releases](https://github.com/skylery124/yiye-ai-diary/releases) 下载并覆盖安装一次 v1.2.0。以后登录并打开 App 时会自动检查和下载新版，也可以在「我的 → 检查应用更新」手动检查。安装更新时按 Android 提示确认。首次需要允许「一页」安装应用，返回后可在「我的」继续安装。
+已安装旧版的手机登录并打开 App 后，会在每次进入或回到前台时自动检查、下载并校验新版，随后直接打开 Android 系统安装界面；也可以在「我的 → 检查应用更新」手动检查。安装更新时仍需要按 Android 系统提示确认，普通应用不能绕过这一步。首次更新需要允许「一页」安装未知来源应用，授权返回后会自动继续。
 
 1. 更新 `android/app/build.gradle` 的 `versionName` 和 `versionCode`。同步更新 `package.json`、锁文件与 Web 版本标记。每次发布都要提高 `versionCode`。
 2. 将代码推送至 GitHub，再推送对应标签，例如 `git tag v1.2.1` 和 `git push origin v1.2.1`。
 3. [Android Release 工作流](https://github.com/skylery124/yiye-ai-diary/actions/workflows/android-release.yml) 自动构建、核验签名、保存私有 Release 并更新 App 的下载入口。后端代码升级仍走服务器部署流程。
 
-发布 v1.3.0 前先升级后端并备份 SQLite。首次启动将旧日记按原编号复制到多篇日记表，旧版 App 仍可读取。新版 App 按日记编号编辑或删除单篇。
+发布新版前先升级后端并备份 SQLite。v1.4.0 对应后端 `1.5.1`，聊天消息新增附件元数据，旧消息自动迁移为无附件；App 端按日记编号编辑或删除单篇。图片会压缩到最长边 960 像素后保存预览，不把图片内容发送给模型；PDF、Word 等二进制文件目前只显示文件卡片，不提取正文。
 
 签名材料与发布凭证分别通过仓库的 Actions Secrets 注入。服务端设置 `ANDROID_RELEASE_PUBLISH_TOKEN`，并由现有 HTTPS 反向代理接收发布包。手机使用 App 登录态下载文件，校验 SHA-256、包名、版本号和签名。
 
@@ -244,7 +247,7 @@ tail -n 50 /var/log/ai-diary-certbot.log
 - Android 签名文件与密码位于仓库外的私有配置目录。
 - App 禁止明文 HTTP，`allowBackup=false`。
 - API 使用 JWT，用户停用后已有令牌失效。
-- 管理后台不展示日记完整正文，只提供必要的运营元数据。
+- 管理后台的用户聊天与日记正文仅对管理员开放，用于运营排查；管理员应遵守隐私边界，不导出或外传用户内容。
 - SQLite 备份、迁移和维护操作应针对实际数据文件进行，并保留可恢复副本。
 
 ## 已完成验收

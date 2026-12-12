@@ -13,11 +13,13 @@ from sqlalchemy.orm import Session
 from .ai_client import AIResult, AIServiceError, NoDiaryMaterialError, generate_diary
 from .config import settings
 from .models import AiUsage, ChatMessage, Diary, User
+from .schemas import MAX_PREVIEW_DATA_CHARS
 from .time_utils import current_logical_date
 
 
 logger = logging.getLogger("yiye.diaries")
 DIARY_GENERATION_LOCK = asyncio.Lock()
+DEFAULT_USER_QUOTA_TOKENS = 100_000
 
 DEFAULT_PERSONA: dict[str, Any] = {
     "name": "一页",
@@ -45,6 +47,10 @@ class ManualDiaryConflictError(RuntimeError):
     pass
 
 
+class AIQuotaExceededError(RuntimeError):
+    pass
+
+
 def iso_utc(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -63,6 +69,39 @@ def user_to_dict(user: User) -> dict:
         "created_at": iso_utc(user.created_at),
         "last_login_at": iso_utc(user.last_login_at),
     }
+
+
+def quota_values(quota_tokens: int, used_tokens: int) -> dict:
+    quota = max(0, int(quota_tokens or 0))
+    used = max(0, int(used_tokens or 0))
+    remaining = max(0, quota - used)
+    usage_percent = (
+        round(min(100.0, used / quota * 100), 1) if quota > 0 else 100.0
+    )
+    return {
+        "quota_tokens": quota,
+        "used_tokens": used,
+        "remaining_tokens": remaining,
+        "over_quota_tokens": max(0, used - quota),
+        "usage_percent": usage_percent,
+    }
+
+
+def used_tokens_for_user(db: Session, user_id: int) -> int:
+    return int(
+        db.scalar(
+            select(func.coalesce(func.sum(AiUsage.total_tokens), 0)).where(
+                AiUsage.user_id == user_id,
+                AiUsage.success.is_(True),
+            )
+        )
+        or 0
+    )
+
+
+def quota_snapshot(db: Session, user: User) -> dict:
+    quota = getattr(user, "ai_quota_tokens", DEFAULT_USER_QUOTA_TOKENS)
+    return quota_values(int(quota or 0), used_tokens_for_user(db, user.id))
 
 
 def _clamp_score(value: Any, fallback: int) -> int:
@@ -124,13 +163,148 @@ def persona_storage_dict(persona: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def message_to_dict(message: ChatMessage) -> dict:
+def message_attachments(message: ChatMessage) -> list[dict[str, Any]]:
+    raw = getattr(message, "attachments_json", None)
+    if not isinstance(raw, str) or not raw.strip():
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+
+    attachments: list[dict[str, Any]] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "").strip().lower()
+        if kind not in {"image", "file"}:
+            continue
+        name = re.sub(r"\s+", " ", str(item.get("name") or "")).strip()[:80]
+        mime_type = str(item.get("mime_type") or "").strip()[:100]
+        try:
+            size_bytes = max(0, int(item.get("size_bytes") or 0))
+        except (TypeError, ValueError):
+            size_bytes = 0
+        preview = item.get("preview_data")
+        if (
+            not isinstance(preview, str)
+            or not preview.strip()
+            or len(preview) > MAX_PREVIEW_DATA_CHARS
+            or re.match(
+                r"^data:image/(jpeg|png|webp);base64,",
+                preview,
+                re.IGNORECASE,
+            )
+            is None
+        ):
+            preview = None
+        excerpt = item.get("text_excerpt")
+        if not isinstance(excerpt, str) or not excerpt.strip():
+            excerpt = None
+        elif len(excerpt) > 20_000:
+            excerpt = excerpt[:20_000]
+
+        attachments.append(
+            {
+                "kind": kind,
+                "name": name or "未命名附件",
+                "mime_type": mime_type,
+                "size_bytes": size_bytes,
+                "preview_data": preview if kind == "image" else None,
+                "text_excerpt": excerpt if kind == "file" else None,
+            }
+        )
+    return attachments[:3]
+
+
+def _attachment_chat_note(attachment: dict[str, Any]) -> str:
+    name = attachment["name"]
+    if attachment["kind"] == "image":
+        return (
+            f"用户附了照片（文件名：{name}）。"
+            "你看不到画面，不能假装看过，也不要猜测或编造照片内容。"
+        )
+    excerpt = attachment.get("text_excerpt")
+    if excerpt:
+        return (
+            f"用户附了一个文本文件（文件名：{name}），"
+            f"以下是文件正文摘录：\n{excerpt}"
+        )
+    mime_type = attachment.get("mime_type") or "未知类型"
+    return (
+        f"用户附了一个文件（文件名：{name}，类型：{mime_type}），"
+        "没有可读取的文本内容。"
+    )
+
+
+def build_ai_user_content(message: ChatMessage) -> str:
+    text = (message.content or "").strip()
+    if message.role != "user":
+        return text
+    notes = [
+        _attachment_chat_note(item) for item in message_attachments(message)
+    ]
+    if not notes:
+        return text
+    block = "[消息附件]\n" + "\n".join(f"- {note}" for note in notes)
+    return f"{text}\n\n{block}" if text else block
+
+
+def _attachment_diary_material(attachment: dict[str, Any]) -> str:
+    name = attachment["name"]
+    if attachment["kind"] == "image":
+        return (
+            f"用户附了一张照片（文件名：{name}），"
+            "无法识别画面，不能编造照片内容。"
+        )
+    excerpt = attachment.get("text_excerpt")
+    if excerpt:
+        return (
+            f"用户附了一个文本文件（文件名：{name}），"
+            f"内容摘录：\n{excerpt}"
+        )
+    return f"用户附了一个文件（文件名：{name}），没有可读取的文本内容。"
+
+
+def build_diary_material(message: ChatMessage) -> str:
+    text = (message.content or "").strip()
+    if message.role != "user":
+        return ""
+    materials = [
+        _attachment_diary_material(item)
+        for item in message_attachments(message)
+    ]
+    if not materials:
+        return text
+    block = "[用户附件]\n" + "\n".join(f"- {item}" for item in materials)
+    return f"{text}\n\n{block}" if text else block
+
+
+def message_to_dict(
+    message: ChatMessage, *, include_attachments: bool = True
+) -> dict:
     return {
         "id": message.id,
         "role": message.role,
         "content": message.content,
         "date": message.logical_date,
         "created_at": iso_utc(message.created_at),
+        "attachments": (
+            [
+                {
+                    "kind": item["kind"],
+                    "name": item["name"],
+                    "mime_type": item["mime_type"],
+                    "size_bytes": item["size_bytes"],
+                    "preview_data": item["preview_data"],
+                }
+                for item in message_attachments(message)
+            ]
+            if include_attachments
+            else []
+        ),
     }
 
 
@@ -269,7 +443,7 @@ async def generate_diary_for_day(
         remaining = 24_000
         last_message_id = None
         for message in messages:
-            record = message.content.strip()
+            record = build_diary_material(message)
             if not record:
                 continue
             if len(record) + 1 > remaining and records:
@@ -279,6 +453,9 @@ async def generate_diary_for_day(
             last_message_id = message.id
         if not records:
             raise NoChatMessagesError("这一天还没有新的用户记录可以整理")
+
+        if quota_snapshot(db, user)["remaining_tokens"] <= 0:
+            raise AIQuotaExceededError("AI 额度已用完，请联系管理员调整额度")
 
         try:
             generated, result = await generate_diary(
@@ -351,6 +528,8 @@ async def auto_generate_missing_diaries(db: Session) -> int:
     generated_count = 0
 
     for user in users:
+        if quota_snapshot(db, user)["remaining_tokens"] <= 0:
+            continue
         date_rows = db.scalars(
             select(distinct(ChatMessage.logical_date))
             .where(
@@ -382,6 +561,8 @@ async def auto_generate_missing_diaries(db: Session) -> int:
                 generated_count += 1
             except (NoChatMessagesError, NoDiaryMaterialError):
                 continue
+            except AIQuotaExceededError:
+                break
             except AIServiceError as exc:
                 logger.warning(
                     "auto diary failed user=%s date=%s error=%s",
@@ -518,6 +699,7 @@ def get_profile(db: Session, user: User) -> dict:
     return {
         "user": user_to_dict(user),
         "persona": persona_for_user(user),
+        "quota": quota_values(user.ai_quota_tokens, total_tokens),
         "stats": {
             "diary_count": diary_count,
             "message_count": message_count,

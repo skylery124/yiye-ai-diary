@@ -1,6 +1,12 @@
+from __future__ import annotations
+
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+APP_VERSION = "1.5.1"
 
 
 class Settings(BaseSettings):
@@ -47,6 +53,32 @@ class Settings(BaseSettings):
     @property
     def ai_key_configured(self) -> bool:
         return bool(self.ai_api_key.strip())
+
+    @model_validator(mode="after")
+    def validate_production_secrets(self) -> Settings:
+        if self.app_env.strip().lower() != "production":
+            return self
+
+        jwt = self.jwt_secret.strip()
+        if self.jwt_algorithm != "HS256" or len(jwt) < 32 or jwt in {
+            "change-me-before-production",
+            "replace-with-at-least-32-random-bytes",
+        }:
+            raise ValueError("生产环境必须配置至少 32 字节的 HS256 JWT_SECRET")
+
+        if (
+            len(self.admin_password) < 12
+            or self.admin_username.strip().lower() in {"", "admin"}
+            or self.admin_password in {
+                "change-me",
+                "replace-with-a-strong-password",
+            }
+        ):
+            raise ValueError("生产环境必须配置非默认的管理员账号和至少 12 位密码")
+
+        if not self.ai_key_configured:
+            raise ValueError("生产环境必须配置 AI_API_KEY")
+        return self
 
 
 @lru_cache(maxsize=1)

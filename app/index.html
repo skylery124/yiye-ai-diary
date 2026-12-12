@@ -3,10 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://47.118.55.141; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    />
     <meta name="theme-color" content="#21372b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>一页 · AI 日记</title>
-    <link rel="stylesheet" href="./styles.css?v=1.3.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.4.0" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true">
@@ -86,6 +90,14 @@
       </symbol>
       <symbol id="i-feather" viewBox="0 0 24 24">
         <path d="M20.5 3.5c-3.1.3-6 1.5-8.3 3.6-2.8 2.6-3.8 6.2-2.9 9.6l-4.7 4.1M20.5 3.5c.3 3.4-1 7.6-3.7 10.2-1.3 1.2-2.9 2-4.7 2.4M9.5 7.2c2.6-.3 5.5.8 7.3 2.6" />
+      </symbol>
+      <symbol id="i-image" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.2" width="17" height="15.6" rx="3" />
+        <circle cx="9.1" cy="9.6" r="1.8" />
+        <path d="m5.8 17 4.5-4.1 3.1 2.6 2.5-2.2 2.3 2.1" />
+      </symbol>
+      <symbol id="i-paperclip" viewBox="0 0 24 24">
+        <path d="m9.2 12.8 5.3-5.3a3.2 3.2 0 0 1 4.5 4.5l-7.1 7.1a5 5 0 0 1-7.1-7.1l7-7" />
       </symbol>
     </svg>
 
@@ -202,15 +214,33 @@
       <main class="app-main" id="appMain">
         <section class="page chat-page is-active" id="pageChat" data-page="chat">
           <header class="page-header chat-header">
-            <time id="chatEyebrow"></time>
-            <button class="icon-button" type="button" id="historyButton" aria-label="查看历史对话">
-              <svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>
-            </button>
+            <div class="chat-header-top">
+              <button class="chat-history-button" type="button" id="historyButton">
+                <svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>
+                <span>历史对话</span>
+              </button>
+              <time id="chatEyebrow"></time>
+            </div>
+            <div class="chat-quick-actions">
+              <button class="chat-quick-button" type="button" id="quickOrganizeButton">
+                <span class="chat-quick-icon chat-quick-icon--ai">
+                  <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+                </span>
+                <span><strong>整理日记</strong><small>把今天收成一页</small></span>
+              </button>
+              <button class="chat-quick-button" type="button" id="quickWriteButton">
+                <span class="chat-quick-icon chat-quick-icon--write">
+                  <svg class="icon" aria-hidden="true"><use href="#i-feather"></use></svg>
+                </span>
+                <span><strong>写日记</strong><small>自己留下这一页</small></span>
+              </button>
+            </div>
           </header>
           <div class="chat-feed" id="chatFeed">
             <div class="feed-loading"><span></span>正在打开今天这一页…</div>
           </div>
           <div class="composer-zone">
+            <div class="attachment-drafts" id="attachmentDrafts" hidden></div>
             <form class="composer" id="chatForm">
               <input
                 id="chatInput"
@@ -224,7 +254,13 @@
                 <button class="composer-utility" type="button" id="micButton" aria-label="语音输入">
                   <svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg>
                 </button>
-                <button class="composer-utility composer-plus" type="button" id="plusButton" aria-label="更多操作">
+                <button
+                  class="composer-utility composer-plus"
+                  type="button"
+                  id="plusButton"
+                  aria-label="添加照片或文件"
+                  aria-expanded="false"
+                >
                   <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
                 </button>
                 <button class="send-button" type="submit" id="sendButton" aria-label="发送">
@@ -232,6 +268,24 @@
                 </button>
               </div>
             </form>
+            <div class="composer-attachment-panel" id="attachmentPanel" hidden>
+              <button class="attachment-option" type="button" id="albumButton">
+                <span class="attachment-option-icon">
+                  <svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>
+                </span>
+                <strong>相册</strong>
+                <small>照片会被压缩后加入记录</small>
+              </button>
+              <button class="attachment-option" type="button" id="fileButton">
+                <span class="attachment-option-icon">
+                  <svg class="icon" aria-hidden="true"><use href="#i-paperclip"></use></svg>
+                </span>
+                <strong>文件</strong>
+                <small>读取可用的文字内容</small>
+              </button>
+            </div>
+            <input id="albumInput" type="file" accept="image/*" multiple hidden />
+            <input id="fileInput" type="file" multiple hidden />
             <p class="composer-note"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>对话只用于生成你的私人日记</p>
           </div>
         </section>
@@ -306,6 +360,112 @@
       </nav>
     </div>
 
+    <section class="subpage writer-page" id="writerPage" aria-hidden="true">
+      <header class="subpage-header">
+        <button class="detail-back" type="button" id="writerBack" aria-label="返回">
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
+        </button>
+        <span id="writerPageTitle">写日记</span>
+        <button class="text-button subpage-save" type="button" id="editorSaveTop">保存</button>
+      </header>
+      <form class="writer-form" id="editorForm">
+        <div class="writer-form-scroll">
+          <p class="writer-eyebrow">A PAGE OF YOUR OWN</p>
+          <div class="editor-date" id="editorDate">12月12日 · 星期六</div>
+          <input
+            class="writer-title-input"
+            id="editorTitle"
+            type="text"
+            placeholder="给今天起一个标题"
+            maxlength="120"
+            required
+          />
+          <textarea
+            class="writer-content-input"
+            id="editorContent"
+            placeholder="今天发生了什么？慢慢写，不用完整。"
+            maxlength="20000"
+            required
+          ></textarea>
+          <div class="editor-row">
+            <span class="editor-label">今天的心情</span>
+            <div class="mood-options" id="moodOptions">
+              <button type="button" data-mood="平静">平静</button>
+              <button type="button" data-mood="温暖">温暖</button>
+              <button type="button" data-mood="开心">开心</button>
+              <button type="button" data-mood="疲惫">疲惫</button>
+              <button type="button" data-mood="专注">专注</button>
+              <button type="button" data-mood="低落">低落</button>
+              <button type="button" data-mood="松弛">松弛</button>
+            </div>
+          </div>
+          <label class="editor-tags">
+            <span class="editor-label">标签</span>
+            <input id="editorTags" type="text" placeholder="用逗号分隔，例如：朋友，散步" maxlength="120" />
+          </label>
+          <p class="writer-hint">
+            <svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>
+            手动保存后，AI 不会自动覆盖这篇日记。
+          </p>
+        </div>
+        <div class="writer-footer">
+          <button class="primary-button" type="submit" id="writerSaveButton">
+            保存这一页
+            <svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <section class="subpage organizer-page" id="organizerPage" aria-hidden="true">
+      <header class="subpage-header">
+        <button class="detail-back" type="button" id="organizerBack" aria-label="返回">
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
+        </button>
+        <span>整理日记</span>
+        <span class="header-spacer"></span>
+      </header>
+      <div class="organizer-scroll">
+        <div class="organizer-mark" aria-hidden="true">
+          <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+        </div>
+        <p class="eyebrow">LET THE DAY SETTLE</p>
+        <h1>把今天，<br /><em>轻轻收成一页。</em></h1>
+        <p class="organizer-date" id="organizerDate">今天</p>
+        <p class="organizer-intro">
+          只会读取你本人写下的内容。你和 AI 的问答、寒暄与回应，不会被写进日记。
+        </p>
+        <div class="organizer-stats">
+          <div>
+            <strong id="organizerUserCount">0</strong>
+            <span>条你的记录</span>
+          </div>
+          <i></i>
+          <div>
+            <strong id="organizerDiaryStatus">尚未整理</strong>
+            <span>这一天的 AI 日记</span>
+          </div>
+        </div>
+        <div class="organizer-preview" id="organizerPreview">
+          <span class="organizer-preview-line"></span>
+          <span class="organizer-preview-line"></span>
+          <span class="organizer-preview-line organizer-preview-line--short"></span>
+        </div>
+        <div class="organizer-actions">
+          <button class="primary-button" type="button" id="organizerStart">
+            <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+            开始整理
+          </button>
+          <button class="secondary-button" type="button" id="organizerWrite">
+            先自己写
+          </button>
+        </div>
+        <p class="organizer-footnote">
+          整理会消耗 AI 额度；生成后仍可阅读、修改或删除。
+        </p>
+      </div>
+    </section>
+
     <section class="diary-detail-page" id="diaryDetailPage" aria-hidden="true">
       <header class="detail-page-header">
         <button class="detail-back" type="button" id="diaryDetailBack" aria-label="返回日记列表">
@@ -326,52 +486,6 @@
         <p id="busyText">正在整理…</p>
       </div>
     </div>
-
-    <section class="sheet sheet--editor" id="editorSheet" aria-hidden="true" role="dialog" aria-modal="true">
-      <div class="sheet-grabber" aria-hidden="true"></div>
-      <header class="sheet-header">
-        <button class="sheet-close" type="button" data-close-sheet aria-label="关闭">
-          <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
-        </button>
-        <span id="editorSheetTitle">写日记</span>
-        <button class="text-button" type="button" id="editorSaveTop">保存</button>
-      </header>
-      <form class="editor-form" id="editorForm">
-        <div class="editor-date" id="editorDate">12月12日 · 星期六</div>
-        <input
-          class="editor-title-input"
-          id="editorTitle"
-          type="text"
-          placeholder="给今天起一个标题"
-          maxlength="120"
-          required
-        />
-        <textarea
-          class="editor-content-input"
-          id="editorContent"
-          placeholder="今天发生了什么？慢慢写，不用完整。"
-          maxlength="20000"
-          required
-        ></textarea>
-        <div class="editor-row">
-          <span class="editor-label">今天的心情</span>
-          <div class="mood-options" id="moodOptions">
-            <button type="button" data-mood="平静">平静</button>
-            <button type="button" data-mood="温暖">温暖</button>
-            <button type="button" data-mood="开心">开心</button>
-            <button type="button" data-mood="疲惫">疲惫</button>
-            <button type="button" data-mood="专注">专注</button>
-            <button type="button" data-mood="低落">低落</button>
-            <button type="button" data-mood="松弛">松弛</button>
-          </div>
-        </div>
-        <label class="editor-tags">
-          <span class="editor-label">标签</span>
-          <input id="editorTags" type="text" placeholder="用逗号分隔，例如：朋友，散步" maxlength="120" />
-        </label>
-        <p class="editor-hint">手动保存后，AI 不会自动覆盖这篇日记。</p>
-      </form>
-    </section>
 
     <section class="sheet sheet--persona" id="personaSheet" aria-hidden="true" role="dialog" aria-modal="true">
       <div class="sheet-grabber" aria-hidden="true"></div>
@@ -462,49 +576,6 @@
       </form>
     </section>
 
-    <section class="sheet sheet--actions" id="actionSheet" aria-hidden="true" role="dialog" aria-modal="true">
-      <div class="sheet-grabber" aria-hidden="true"></div>
-      <header class="sheet-header">
-        <button class="sheet-close" type="button" data-close-sheet aria-label="关闭">
-          <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
-        </button>
-        <span>更多记录方式</span>
-        <span class="header-spacer"></span>
-      </header>
-      <div class="action-list">
-        <button class="action-item" type="button" data-action="auto-diary">
-          <span class="action-icon action-icon--green">
-            <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
-          </span>
-          <span>
-            <strong>用对话整理今天的日记</strong>
-            <small>把今天的聊天交给 AI，生成一页日记</small>
-          </span>
-          <svg class="icon action-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
-        </button>
-        <button class="action-item" type="button" data-action="manual-diary">
-          <span class="action-icon action-icon--clay">
-            <svg class="icon" aria-hidden="true"><use href="#i-feather"></use></svg>
-          </span>
-          <span>
-            <strong>自己写今天的日记</strong>
-            <small>跳过 AI，直接留下你的文字</small>
-          </span>
-          <svg class="icon action-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
-        </button>
-        <button class="action-item" type="button" data-action="history">
-          <span class="action-icon action-icon--gold">
-            <svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>
-          </span>
-          <span>
-            <strong>查看历史对话</strong>
-            <small>每个凌晨 4 点之后，开始新的一页</small>
-          </span>
-          <svg class="icon action-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
-        </button>
-      </div>
-    </section>
-
     <section class="sheet sheet--large" id="historySheet" aria-hidden="true" role="dialog" aria-modal="true">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <header class="sheet-header">
@@ -547,7 +618,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=1.3.0"></script>
-    <script src="./app.js?v=1.3.0"></script>
+    <script src="./config.js?v=1.4.0"></script>
+    <script src="./app.js?v=1.4.0"></script>
   </body>
 </html>

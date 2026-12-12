@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from .admin_api import router as admin_router
 from .ai_client import AIServiceError, NoDiaryMaterialError, converse
 from .android_releases import router as android_release_router
-from .config import settings
+from .config import APP_VERSION, settings
 from .database import (
     Base,
     SessionLocal,
@@ -40,9 +40,11 @@ from .security import (
     verify_password,
 )
 from .services import (
+    AIQuotaExceededError,
     ManualDiaryConflictError,
     NoChatMessagesError,
     auto_generate_missing_diaries,
+    build_ai_user_content,
     build_memory_context,
     count_messages_for_day,
     diary_to_dict,
@@ -53,6 +55,7 @@ from .services import (
     normalise_persona,
     persona_for_user,
     persona_storage_dict,
+    quota_snapshot,
     record_usage,
     user_to_dict,
 )
@@ -115,7 +118,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title=settings.api_title,
-    version="1.3.0",
+    version=APP_VERSION,
     lifespan=lifespan,
     docs_url="/docs" if settings.app_env != "production" else None,
     redoc_url=None,
@@ -136,7 +139,7 @@ app.include_router(android_release_router)
 
 @app.get("/healthz")
 def healthz() -> dict:
-    return {"ok": True, "service": settings.app_name, "version": "1.3.0"}
+    return {"ok": True, "service": settings.app_name, "version": APP_VERSION}
 
 
 @app.get("/v1/time")
@@ -235,17 +238,19 @@ def get_chat(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="日期格式应为 YYYY-MM-DD") from exc
 
-    messages = list(
+    message_rows = list(
         db.scalars(
             select(ChatMessage)
             .where(
                 ChatMessage.user_id == user.id,
                 ChatMessage.logical_date == logical_date,
             )
-            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
-            .limit(500)
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(121)
         ).all()
     )
+    history_truncated = len(message_rows) > 120
+    messages = list(reversed(message_rows[:120]))
     diary = db.scalar(
         select(Diary).where(
             Diary.user_id == user.id,
@@ -257,6 +262,7 @@ def get_chat(
         "is_today": logical_date == today.isoformat(),
         "boundary_hour": settings.day_boundary_hour,
         "messages": [message_to_dict(item) for item in messages],
+        "history_truncated": history_truncated,
         "has_diary": diary is not None,
         "diary": (
             {
@@ -312,6 +318,11 @@ async def send_chat(
     db: Session = Depends(get_db),
 ) -> dict:
     today = current_logical_date().isoformat()
+    if quota_snapshot(db, user)["remaining_tokens"] <= 0:
+        raise HTTPException(
+            status_code=402,
+            detail="AI 额度已用完，请联系管理员调整额度",
+        )
     existing_count = count_messages_for_day(db, user.id, today)
     if existing_count >= 240:
         raise HTTPException(status_code=429, detail="今天的对话已经很多了，明天再继续吧")
@@ -321,6 +332,10 @@ async def send_chat(
         logical_date=today,
         role="user",
         content=payload.text.strip(),
+        attachments_json=json.dumps(
+            [item.model_dump(exclude_none=True) for item in payload.attachments],
+            ensure_ascii=False,
+        ),
     )
     db.add(user_message)
     db.commit()
@@ -344,11 +359,30 @@ async def send_chat(
         exclude_date=today,
         max_chars=900,
     )
+    context_messages = [
+        {"role": item.role, "content": item.content} for item in history
+    ]
+    current_index = next(
+        (
+            index
+            for index, item in enumerate(history)
+            if item.id == user_message.id
+        ),
+        None,
+    )
+    if current_index is None:
+        context_messages.append(
+            {"role": "user", "content": build_ai_user_content(user_message)}
+        )
+    else:
+        context_messages[current_index]["content"] = build_ai_user_content(
+            user_message
+        )
 
     try:
         ai_result = await converse(
             user.nickname,
-            [{"role": item.role, "content": item.content} for item in history],
+            context_messages,
             persona=persona,
             memory_context=memory_context,
         )
@@ -705,6 +739,8 @@ async def _generate_entry(db: Session, user: User, logical_date: str, *, append:
     _validate_diary_day(logical_date, writing=True)
     try:
         diary = await generate_diary_for_day(db, user, logical_date, append=append)
+    except AIQuotaExceededError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
     except (NoChatMessagesError, NoDiaryMaterialError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ManualDiaryConflictError as exc:
@@ -745,5 +781,5 @@ def update_persona(
 
 
 admin_dir = Path(__file__).resolve().parent.parent / "admin-web"
-if admin_dir.exists():
+if settings.app_env != "production" and admin_dir.exists():
     app.mount("/admin-ui", StaticFiles(directory=admin_dir, html=True), name="admin-ui")

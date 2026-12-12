@@ -107,6 +107,18 @@ public class AndroidUpdates extends Plugin {
         });
     }
 
+    @PluginMethod
+    public void canInstall(PluginCall call) {
+        try {
+            call.resolve(new JSObject().put(
+                    "granted",
+                    getContext().getPackageManager().canRequestPackageInstalls()
+            ));
+        } catch (RuntimeException error) {
+            call.reject("无法检查 Android 安装权限");
+        }
+    }
+
     @Override
     protected void handleOnDestroy() {
         worker.shutdownNow();

@@ -2,6 +2,8 @@ const CONFIG = window.YIYE_CONFIG || {};
 const API_BASE = (CONFIG.apiBase || "/ai-diary/api/v1").replace(/\/+$/, "");
 const TOKEN_KEY = "yiye_access_token";
 const USER_KEY = "yiye_user";
+const UPDATE_BLOCK_KEY = "yiye_update_install_blocked";
+const SAFE_IMAGE_PREVIEW = /^data:image\/(?:jpeg|png|webp);base64,/i;
 const MOODS = ["平静", "温暖", "开心", "疲惫", "专注", "低落", "松弛"];
 const DEFAULT_PERSONA = {
   name: "一页",
@@ -42,6 +44,8 @@ const state = {
     messages: [],
     diary: null,
   },
+  draftAttachments: [],
+  attachmentsPreparing: false,
   isSending: false,
   isGenerating: false,
   calendar: {
@@ -70,6 +74,13 @@ const state = {
   editorDate: null,
   editorDiary: null,
   editorMood: "平静",
+  subpage: null,
+  organizer: {
+    date: null,
+    messages: [],
+    hasAiDiary: false,
+    requestId: 0,
+  },
   voiceRecognition: null,
   voiceListening: false,
   nativeVoicePlugin: null,
@@ -110,6 +121,14 @@ const els = {
   micButton: document.querySelector("#micButton"),
   plusButton: document.querySelector("#plusButton"),
   historyButton: document.querySelector("#historyButton"),
+  quickOrganizeButton: document.querySelector("#quickOrganizeButton"),
+  quickWriteButton: document.querySelector("#quickWriteButton"),
+  attachmentPanel: document.querySelector("#attachmentPanel"),
+  attachmentDrafts: document.querySelector("#attachmentDrafts"),
+  albumButton: document.querySelector("#albumButton"),
+  fileButton: document.querySelector("#fileButton"),
+  albumInput: document.querySelector("#albumInput"),
+  fileInput: document.querySelector("#fileInput"),
   calendarMonth: document.querySelector("#calendarMonth"),
   calendarGrid: document.querySelector("#calendarGrid"),
   calendarPrev: document.querySelector("#calendarPrev"),
@@ -128,8 +147,10 @@ const els = {
   diaryDetailBack: document.querySelector("#diaryDetailBack"),
   diaryDetailBody: document.querySelector("#diaryDetailBody"),
   diaryDetailFooter: document.querySelector("#diaryDetailFooter"),
-  editorSheet: document.querySelector("#editorSheet"),
-  editorSheetTitle: document.querySelector("#editorSheetTitle"),
+  writerPage: document.querySelector("#writerPage"),
+  writerBack: document.querySelector("#writerBack"),
+  writerPageTitle: document.querySelector("#writerPageTitle"),
+  writerSaveButton: document.querySelector("#writerSaveButton"),
   editorDate: document.querySelector("#editorDate"),
   editorForm: document.querySelector("#editorForm"),
   editorTitle: document.querySelector("#editorTitle"),
@@ -146,7 +167,14 @@ const els = {
   personaCuriosity: document.querySelector("#personaCuriosity"),
   personaDirectness: document.querySelector("#personaDirectness"),
   personaSaveButton: document.querySelector("#personaSaveButton"),
-  actionSheet: document.querySelector("#actionSheet"),
+  organizerPage: document.querySelector("#organizerPage"),
+  organizerBack: document.querySelector("#organizerBack"),
+  organizerDate: document.querySelector("#organizerDate"),
+  organizerUserCount: document.querySelector("#organizerUserCount"),
+  organizerDiaryStatus: document.querySelector("#organizerDiaryStatus"),
+  organizerPreview: document.querySelector("#organizerPreview"),
+  organizerStart: document.querySelector("#organizerStart"),
+  organizerWrite: document.querySelector("#organizerWrite"),
   historySheet: document.querySelector("#historySheet"),
   historyBody: document.querySelector("#historyBody"),
   transcriptSheet: document.querySelector("#transcriptSheet"),
@@ -405,6 +433,9 @@ function forceSignOut(message) {
   clearTimeout(state.rolloverTimer);
   closeDiaryDetail(true);
   closeAllSheets(true);
+  closeSubpageVisual();
+  if (history.state?.yiyeSubpage) history.replaceState(null, "");
+  toggleAttachmentPanel(false);
   els.appShell.hidden = true;
   els.authScreen.hidden = false;
   els.profileContent.innerHTML = "";
@@ -424,6 +455,14 @@ function forceSignOut(message) {
   };
   if (els.diarySearchInput) els.diarySearchInput.value = "";
   state.profile = null;
+  state.draftAttachments = [];
+  state.organizer = {
+    date: null,
+    messages: [],
+    hasAiDiary: false,
+    requestId: state.organizer.requestId + 1,
+  };
+  renderAttachmentDrafts();
   if (message) showToast(message);
   state.signingOut = false;
 }
@@ -436,7 +475,7 @@ function completeAuth(data, message) {
   els.registerPassword.value = "";
   showToast(message);
   startApp();
-  checkAndroidUpdate();
+  checkAndroidUpdate(false, { force: true, autoInstall: true });
 }
 
 async function startApp() {
@@ -523,6 +562,7 @@ async function switchPage(page, options = {}) {
     item.classList.toggle("is-active", item.dataset.nav === page);
   });
   closeAllSheets(true);
+  toggleAttachmentPanel(false);
 
   if (page === "chat") {
     updateChatHeader();
@@ -544,14 +584,58 @@ async function switchPage(page, options = {}) {
 
 function updateComposerState() {
   const hasText = els.chatInput.value.trim().length > 0;
+  const hasAttachments = state.draftAttachments.length > 0;
+  const hasContent = hasText || hasAttachments;
   els.composer.classList.toggle("has-text", hasText);
-  els.sendButton.disabled = state.isSending || !hasText;
+  els.composer.classList.toggle("has-content", hasContent);
+  els.sendButton.disabled =
+    state.isSending || state.attachmentsPreparing || !hasContent;
+}
+
+function formatFileSize(bytes) {
+  const size = Number(bytes || 0);
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function messageAttachmentsHtml(attachments) {
+  if (!Array.isArray(attachments) || !attachments.length) return "";
+  return `
+    <div class="message-attachments">
+      ${attachments
+        .map((attachment) => {
+          const name = escapeHtml(attachment.name || "附件");
+          if (
+            attachment.kind === "image" &&
+            SAFE_IMAGE_PREVIEW.test(String(attachment.preview_data || ""))
+          ) {
+            return `
+              <span class="message-attachment-image">
+                <img src="${escapeHtml(attachment.preview_data)}" alt="${name}" loading="lazy" />
+              </span>
+            `;
+          }
+          return `
+            <span class="message-attachment-file">
+              <svg class="icon" aria-hidden="true"><use href="#i-paperclip"></use></svg>
+              <span>
+                <strong>${name}</strong>
+                <small>${formatFileSize(attachment.size_bytes)}</small>
+              </span>
+            </span>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
 }
 
 function messageRowHtml(message) {
   const role = message.role === "assistant" ? "assistant" : "user";
-  const content = escapeHtml(message.content);
+  const content = escapeHtml(message.content || "");
   const time = formatMessageTime(message.created_at);
+  const attachments = messageAttachmentsHtml(message.attachments);
   if (role === "assistant") {
     return `
       <div class="message-row assistant">
@@ -568,7 +652,8 @@ function messageRowHtml(message) {
   return `
     <div class="message-row user">
       <div class="message-stack">
-        <div class="bubble bubble-user"><p>${content}</p></div>
+        ${content ? `<div class="bubble bubble-user"><p>${content}</p></div>` : ""}
+        ${attachments}
         ${time ? `<span class="message-time">${time}</span>` : ""}
       </div>
     </div>
@@ -652,13 +737,200 @@ async function loadChat(options = {}) {
   }
 }
 
+function toggleAttachmentPanel(force) {
+  if (!els.attachmentPanel) return;
+  const shouldOpen =
+    typeof force === "boolean"
+      ? force
+      : els.attachmentPanel.hidden;
+  if (shouldOpen && els.composer.classList.contains("has-content")) return;
+  els.attachmentPanel.hidden = !shouldOpen;
+  els.plusButton.classList.toggle("is-active", shouldOpen);
+  els.plusButton.setAttribute("aria-expanded", String(shouldOpen));
+  els.plusButton.setAttribute(
+    "aria-label",
+    shouldOpen ? "关闭附件菜单" : "添加照片或文件"
+  );
+  if (shouldOpen) {
+    els.chatInput.blur();
+    setKeyboardMode(false);
+  }
+}
+
+function isTextLikeFile(file) {
+  const name = String(file.name || "").toLowerCase();
+  if (String(file.type || "").startsWith("text/")) return true;
+  return /\.(txt|md|markdown|csv|json|log|yaml|yml|xml|html|css|js)$/.test(name);
+}
+
+function readTextExcerpt(file) {
+  if (!isTextLikeFile(file)) return Promise.resolve("");
+  return file
+    .slice(0, 24000)
+    .text()
+    .then((value) =>
+      String(value || "")
+        .replace(/\u0000/g, "")
+        .slice(0, 20000)
+    )
+    .catch(() => "");
+}
+
+function loadImageFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(image);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("这张照片暂时无法读取"));
+    };
+    image.src = url;
+  });
+}
+
+async function compressedImageDataUrl(file) {
+  const image = await loadImageFromFile(file);
+  let width = Number(image.naturalWidth || image.width || 0);
+  let height = Number(image.naturalHeight || image.height || 0);
+  if (!width || !height) throw new Error("这张照片暂时无法读取");
+  const maxSide = 960;
+  const scale = Math.min(1, maxSide / Math.max(width, height));
+  width = Math.max(1, Math.round(width * scale));
+  height = Math.max(1, Math.round(height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("这张照片暂时无法处理");
+  context.fillStyle = "#fffaf3";
+  context.fillRect(0, 0, width, height);
+  context.drawImage(image, 0, 0, width, height);
+  let data = "";
+  for (const quality of [0.72, 0.62, 0.52, 0.42]) {
+    data = canvas.toDataURL("image/jpeg", quality);
+    if (data.length <= 230000) break;
+  }
+  if (data.length > 240000) throw new Error("照片压缩后仍然太大，请换一张");
+  return data;
+}
+
+async function attachmentFromFile(file, kind) {
+  if (!file) return null;
+  if (file.size > 10 * 1024 * 1024) {
+    showToast(`${file.name} 超过 10 MB，暂时不能加入`);
+    return null;
+  }
+  const base = {
+    local_id: `draft-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    kind: kind === "image" ? "image" : "file",
+    name: String(file.name || "附件").slice(0, 80),
+    mime_type: String(file.type || "application/octet-stream").slice(0, 100),
+    size_bytes: Number(file.size || 0),
+    preview_data: null,
+    text_excerpt: null,
+  };
+  if (base.kind === "image") {
+    try {
+      base.preview_data = await compressedImageDataUrl(file);
+      base.mime_type = "image/jpeg";
+    } catch (error) {
+      showToast(error.message || "照片处理失败");
+      return null;
+    }
+  } else {
+    base.text_excerpt = await readTextExcerpt(file);
+  }
+  return base;
+}
+
+async function addDraftAttachments(fileList, kind) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  const remaining = 3 - state.draftAttachments.length;
+  if (remaining <= 0) {
+    showToast("每条记录最多添加 3 个附件");
+    return;
+  }
+  const selected = files.slice(0, remaining);
+  if (files.length > remaining) showToast("每条记录最多添加 3 个附件");
+  state.attachmentsPreparing = true;
+  renderAttachmentDrafts();
+  updateComposerState();
+  try {
+    for (const file of selected) {
+      const attachment = await attachmentFromFile(file, kind);
+      if (attachment) state.draftAttachments.push(attachment);
+      renderAttachmentDrafts();
+      updateComposerState();
+    }
+  } finally {
+    state.attachmentsPreparing = false;
+    renderAttachmentDrafts();
+    updateComposerState();
+    toggleAttachmentPanel(false);
+  }
+}
+
+function renderAttachmentDrafts() {
+  if (!els.attachmentDrafts) return;
+  const items = state.draftAttachments;
+  els.attachmentDrafts.hidden = !items.length && !state.attachmentsPreparing;
+  els.attachmentDrafts.classList.toggle(
+    "is-preparing",
+    state.attachmentsPreparing
+  );
+  els.attachmentDrafts.innerHTML = items
+    .map((attachment) => {
+      const preview =
+        attachment.kind === "image" &&
+        SAFE_IMAGE_PREVIEW.test(String(attachment.preview_data || ""))
+          ? `<img src="${escapeHtml(attachment.preview_data)}" alt="" />`
+          : `<span class="attachment-draft-icon"><svg class="icon" aria-hidden="true"><use href="#i-paperclip"></use></svg></span>`;
+      return `
+        <div class="attachment-draft">
+          ${preview}
+          <span class="attachment-draft-copy">
+            <strong>${escapeHtml(attachment.name)}</strong>
+            <small>${formatFileSize(attachment.size_bytes)}</small>
+          </span>
+          <button
+            class="attachment-draft-remove"
+            type="button"
+            data-remove-attachment="${escapeHtml(attachment.local_id)}"
+            aria-label="移除附件"
+          >
+            <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+          </button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
 async function sendChat(event) {
   event.preventDefault();
   const text = els.chatInput.value.trim();
-  if (!text || state.isSending) return;
+  const pendingAttachments = state.draftAttachments.map((attachment) => ({
+    kind: attachment.kind,
+    name: attachment.name,
+    mime_type: attachment.mime_type,
+    size_bytes: attachment.size_bytes,
+    preview_data: attachment.preview_data || null,
+    text_excerpt: attachment.text_excerpt || null,
+  }));
+  if ((!text && !pendingAttachments.length) || state.isSending || state.attachmentsPreparing) {
+    return;
+  }
 
   state.isSending = true;
   els.chatInput.value = "";
+  state.draftAttachments = [];
+  renderAttachmentDrafts();
+  toggleAttachmentPanel(false);
   updateComposerState();
   const optimisticId = `local-${Date.now()}`;
   const previousDate = state.chat.date;
@@ -666,6 +938,7 @@ async function sendChat(event) {
     id: optimisticId,
     role: "user",
     content: text,
+    attachments: pendingAttachments,
     created_at: new Date().toISOString(),
   });
   renderChat();
@@ -673,7 +946,10 @@ async function sendChat(event) {
   try {
     const data = await request("/chat", {
       method: "POST",
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({
+        text,
+        attachments: pendingAttachments,
+      }),
       timeout: 120000,
     });
 
@@ -693,6 +969,13 @@ async function sendChat(event) {
   } catch (error) {
     if (error.status !== 401) {
       showToast(error.message);
+      if (!state.draftAttachments.length) {
+        state.draftAttachments = pendingAttachments.map((attachment) => ({
+          ...attachment,
+          local_id: `restore-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        }));
+        renderAttachmentDrafts();
+      }
       await loadChat({ silent: true });
     }
   } finally {
@@ -733,10 +1016,6 @@ function closeAllSheets(immediate = false) {
       els.sheetBackdrop.hidden = true;
     }
   }, 340);
-}
-
-function openActionSheet() {
-  openSheet(els.actionSheet);
 }
 
 /* Diary calendar */
@@ -1178,6 +1457,40 @@ function renderDiaryDetail(diary) {
   });
 }
 
+function activateSubpage(name) {
+  state.subpage = name;
+  els.writerPage.classList.toggle("is-open", name === "writer");
+  els.writerPage.setAttribute("aria-hidden", name === "writer" ? "false" : "true");
+  els.organizerPage.classList.toggle("is-open", name === "organizer");
+  els.organizerPage.setAttribute(
+    "aria-hidden",
+    name === "organizer" ? "false" : "true"
+  );
+}
+
+function closeSubpageVisual() {
+  state.subpage = null;
+  els.writerPage.classList.remove("is-open");
+  els.writerPage.setAttribute("aria-hidden", "true");
+  els.organizerPage.classList.remove("is-open");
+  els.organizerPage.setAttribute("aria-hidden", "true");
+}
+
+function openSubpage(name) {
+  closeAllSheets(true);
+  activateSubpage(name);
+  if (history.state?.yiyeSubpage === name) {
+    history.replaceState({ yiyeSubpage: name }, "");
+  } else {
+    history.pushState({ yiyeSubpage: name }, "");
+  }
+}
+
+function requestCloseSubpage(name) {
+  if (history.state?.yiyeSubpage === name) history.back();
+  else closeSubpageVisual();
+}
+
 function openEditor(date, diary = null) {
   if (!date) return;
   if (date > state.time?.logical_date) {
@@ -1188,7 +1501,7 @@ function openEditor(date, diary = null) {
   state.editorDate = date;
   state.editorDiary = diary;
   state.editorMood = diary?.mood && MOODS.includes(diary.mood) ? diary.mood : "平静";
-  els.editorSheetTitle.textContent = diary ? "修改日记" : "写日记";
+  els.writerPageTitle.textContent = diary ? "修改日记" : "写日记";
   els.editorDate.textContent = formatLongDate(date);
   els.editorTitle.value = diary?.title || "";
   els.editorContent.value = diary?.content || "";
@@ -1196,11 +1509,89 @@ function openEditor(date, diary = null) {
   els.moodOptions.querySelectorAll("[data-mood]").forEach((button) => {
     button.classList.toggle("is-selected", button.dataset.mood === state.editorMood);
   });
-  openSheet(els.editorSheet);
+  openSubpage("writer");
   requestAnimationFrame(() => {
-    if (diary) els.editorTitle.focus();
-    else els.editorTitle.focus();
+    els.editorTitle.focus();
   });
+}
+
+async function openOrganizer(date) {
+  if (!date) return;
+  if (date > state.time?.logical_date) {
+    showToast("未来的日子还不能整理");
+    return;
+  }
+  const requestId = ++state.organizer.requestId;
+  state.organizer.date = date;
+  state.organizer.messages = [];
+  state.organizer.hasAiDiary = false;
+  els.organizerDate.textContent = formatLongDate(date);
+  els.organizerUserCount.textContent = "…";
+  els.organizerDiaryStatus.textContent = "正在查看";
+  els.organizerStart.disabled = true;
+  els.organizerPreview.innerHTML =
+    '<div class="sheet-loading"><span></span>正在整理这一天的线索…</div>';
+  openSubpage("organizer");
+  try {
+    const [chat, day] = await Promise.all([
+      request(`/chat?date=${encodeURIComponent(date)}`),
+      request(`/diaries/${encodeURIComponent(date)}/entries`),
+    ]);
+    if (requestId !== state.organizer.requestId) return;
+    const userMessages = (chat.messages || []).filter(
+      (message) =>
+        message.role === "user" &&
+        (String(message.content || "").trim() ||
+          (message.attachments || []).length)
+    );
+    const aiDiaries = (day.entries || []).filter(
+      (entry) => entry.source === "ai"
+    );
+    state.organizer.messages = userMessages;
+    state.organizer.hasAiDiary = aiDiaries.length > 0;
+    els.organizerUserCount.textContent = String(userMessages.length);
+    els.organizerDiaryStatus.textContent = aiDiaries.length
+      ? `已整理 ${aiDiaries.length} 篇`
+      : "尚未整理";
+    els.organizerStart.disabled = !day.can_generate;
+    els.organizerStart.innerHTML = day.can_generate
+      ? '<svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>开始整理'
+      : "还没有新的记录";
+    els.organizerPreview.innerHTML = userMessages.length
+      ? userMessages
+          .slice(0, 4)
+          .map(
+            (message) => `
+              <div class="organizer-snippet">
+                <span>${formatMessageTime(message.created_at) || "今天"}</span>
+                <p>${escapeHtml(
+                  textExcerpt(
+                    message.content ||
+                      `附件：${(message.attachments || [])
+                        .map((item) => item.name)
+                        .join("、")}`,
+                    98
+                  )
+                )}</p>
+              </div>
+            `
+          )
+          .join("")
+      : `
+          <div class="organizer-empty">
+            <strong>今天还没有可以整理的记录</strong>
+            <p>先回去和 ${escapeHtml(personaName())} 说几句，再回来收成一页。</p>
+          </div>
+        `;
+  } catch (error) {
+    if (requestId !== state.organizer.requestId || error.status === 401) return;
+    els.organizerPreview.innerHTML = `
+      <div class="organizer-empty">
+        <strong>暂时无法读取这一天的记录</strong>
+        <p>${escapeHtml(error.message)}</p>
+      </div>
+    `;
+  }
 }
 
 async function saveEditor(event) {
@@ -1226,9 +1617,11 @@ async function saveEditor(event) {
 
   showBusy("正在保存这一页…");
   els.editorSaveTop.disabled = true;
+  els.writerSaveButton.disabled = true;
   try {
     const editorEntry = state.editorDiary;
     const opened = state.detail.open;
+    const wasSubpage = history.state?.yiyeSubpage === "writer";
     const target = editorEntry ? `/diaries/entries/${editorEntry.id}` : `/diaries/${state.editorDate}/entries`;
     const data = await request(target, {
       method: editorEntry ? "PUT" : "POST",
@@ -1243,14 +1636,17 @@ async function saveEditor(event) {
     state.profile = null;
     state.selectedDate = saved.date;
     await refreshDataAfterDiaryChange(saved.date, { openDate: saved.date });
-    closeAllSheets(true);
+    closeSubpageVisual();
     showToast("这一页已经保存");
-    await openDiaryDetail(saved.date, editorEntry && opened ? saved.id : null);
+    await openDiaryDetail(saved.date, editorEntry && opened ? saved.id : null, {
+      replace: wasSubpage,
+    });
   } catch (error) {
     if (error.status !== 401) showToast(error.message);
   } finally {
     hideBusy();
     els.editorSaveTop.disabled = false;
+    els.writerSaveButton.disabled = false;
   }
 }
 
@@ -1260,6 +1656,7 @@ async function generateDiary(date) {
     showToast("未来的日子还不能生成");
     return;
   }
+  const wasSubpage = history.state?.yiyeSubpage === "organizer";
   state.isGenerating = true;
   closeAllSheets(true);
   showBusy("正在整理你的记录…");
@@ -1272,9 +1669,9 @@ async function generateDiary(date) {
     state.profile = null;
     state.selectedDate = diary.date;
     await refreshDataAfterDiaryChange(diary.date, { openDate: diary.date });
-    closeAllSheets(true);
+    closeSubpageVisual();
     showToast("AI 日记已加入这一天");
-    await openDiaryDetail(diary.date);
+    await openDiaryDetail(diary.date, null, { replace: wasSubpage });
   } catch (error) {
     if (error.status !== 401) showToast(error.message);
   } finally {
@@ -1448,9 +1845,24 @@ async function openTranscript(date) {
 const androidUpdate = {
   ready: null,
   checking: false,
+  installing: false,
   lastCheck: 0,
-  promptedVersion: null,
+  permissionPending: false,
+  openedVersion: null,
+  blockedVersion: Number(localStorage.getItem(UPDATE_BLOCK_KEY)) || 0,
 };
+
+function clearAndroidUpdateBlock() {
+  androidUpdate.blockedVersion = 0;
+  localStorage.removeItem(UPDATE_BLOCK_KEY);
+}
+
+function blockAndroidUpdateVersion(versionCode) {
+  androidUpdate.blockedVersion = Number(versionCode) || 0;
+  if (androidUpdate.blockedVersion) {
+    localStorage.setItem(UPDATE_BLOCK_KEY, String(androidUpdate.blockedVersion));
+  }
+}
 
 function androidUpdatePlugin() {
   const capacitor = window.Capacitor;
@@ -1471,23 +1883,47 @@ function refreshAndroidUpdateButton() {
 }
 
 async function installAndroidUpdate() {
-  if (!state.token || !androidUpdate.ready) return;
+  if (!state.token || !androidUpdate.ready || androidUpdate.installing) {
+    return false;
+  }
+  androidUpdate.installing = true;
   try {
     const result = await androidUpdatePlugin().install();
-    if (result.needsPermission) showToast("允许一页安装应用后，返回「我的」再次点安装");
+    if (result.needsPermission) {
+      androidUpdate.permissionPending = true;
+      showToast("请允许一页安装应用，返回后会自动继续");
+      return true;
+    }
+    androidUpdate.permissionPending = false;
+    androidUpdate.openedVersion = androidUpdate.ready.versionCode;
+    clearAndroidUpdateBlock();
+    return true;
   } catch (error) {
     showToast(error.message || "无法打开 Android 安装界面");
+    return false;
+  } finally {
+    androidUpdate.installing = false;
   }
 }
 
-async function checkAndroidUpdate(manual = false) {
+async function checkAndroidUpdate(
+  manual = false,
+  { force = false, autoInstall = false } = {}
+) {
   const plugin = androidUpdatePlugin();
   if (!plugin || !state.token || androidUpdate.checking) return;
   if (manual && androidUpdate.ready) {
-    await installAndroidUpdate();
+    if (await installAndroidUpdate()) return;
+    androidUpdate.ready = null;
+  }
+  const minimumGap = force ? 10 * 1000 : 2 * 60 * 1000;
+  if (
+    !manual &&
+    !androidUpdate.permissionPending &&
+    Date.now() - androidUpdate.lastCheck < minimumGap
+  ) {
     return;
   }
-  if (!manual && Date.now() - androidUpdate.lastCheck < 30 * 60 * 1000) return;
   const token = state.token;
   androidUpdate.lastCheck = Date.now();
   androidUpdate.checking = true;
@@ -1497,12 +1933,48 @@ async function checkAndroidUpdate(manual = false) {
     if (token !== state.token) return;
     androidUpdate.ready = result.available ? result : null;
     if (!result.available) {
+      androidUpdate.permissionPending = false;
+      clearAndroidUpdateBlock();
       if (manual) showToast("已是最新版本");
       return;
     }
-    if (!document.hidden && (manual || androidUpdate.promptedVersion !== result.versionCode)) {
-      androidUpdate.promptedVersion = result.versionCode;
-      if (window.confirm(`一页 v${result.versionName} 已下载，立即安装？`)) await installAndroidUpdate();
+    if (androidUpdate.blockedVersion !== result.versionCode) {
+      clearAndroidUpdateBlock();
+    }
+    let permissionGranted = null;
+    try {
+      const permission = await plugin.canInstall();
+      permissionGranted = Boolean(permission.granted);
+    } catch {
+      permissionGranted = null;
+    }
+    if (permissionGranted === true) {
+      clearAndroidUpdateBlock();
+    } else if (permissionGranted === false) {
+      if (androidUpdate.permissionPending) {
+        androidUpdate.permissionPending = false;
+        androidUpdate.openedVersion = result.versionCode;
+        blockAndroidUpdateVersion(result.versionCode);
+        showToast("更新已准备好，可在「我的」里再次安装");
+        return;
+      }
+      if (
+        !manual &&
+        androidUpdate.blockedVersion === result.versionCode
+      ) {
+        return;
+      }
+    }
+    const needsInstall =
+      androidUpdate.permissionPending ||
+      androidUpdate.openedVersion !== result.versionCode;
+    if (
+      !document.hidden &&
+      needsInstall &&
+      (manual || autoInstall || androidUpdate.permissionPending)
+    ) {
+      showToast(`发现新版 v${result.versionName}，正在打开安装界面`);
+      await installAndroidUpdate();
     }
   } catch (error) {
     androidUpdate.ready = null;
@@ -1858,6 +2330,7 @@ function setupVoiceRecognition() {
 }
 
 async function toggleVoiceInput() {
+  toggleAttachmentPanel(false);
   const plugin = nativeSpeechPlugin();
   if (plugin) {
     await toggleNativeVoice(plugin);
@@ -1986,6 +2459,7 @@ function bindEvents() {
   });
 
   els.chatInput.addEventListener("input", updateComposerState);
+  els.chatInput.addEventListener("focus", () => toggleAttachmentPanel(false));
   document.addEventListener("focusin", (event) => {
     if (
       event.target.matches?.(
@@ -1999,15 +2473,49 @@ function bindEvents() {
     setTimeout(syncKeyboardModeFromViewport, 160);
   });
   els.chatForm.addEventListener("submit", sendChat);
+  document.addEventListener("pointerdown", (event) => {
+    if (
+      !els.attachmentPanel.hidden &&
+      !event.target.closest("#attachmentPanel, #plusButton")
+    ) {
+      toggleAttachmentPanel(false);
+    }
+  });
   els.micButton.addEventListener("click", toggleVoiceInput);
-  els.plusButton.addEventListener("click", openActionSheet);
+  els.plusButton.addEventListener("click", () => toggleAttachmentPanel());
   els.historyButton.addEventListener("click", openHistory);
+  els.quickOrganizeButton.addEventListener("click", () =>
+    openOrganizer(state.time?.logical_date)
+  );
+  els.quickWriteButton.addEventListener("click", () =>
+    openEditor(state.time?.logical_date)
+  );
+  els.albumButton.addEventListener("click", () => els.albumInput.click());
+  els.fileButton.addEventListener("click", () => els.fileInput.click());
+  els.albumInput.addEventListener("change", async () => {
+    await addDraftAttachments(els.albumInput.files, "image");
+    els.albumInput.value = "";
+  });
+  els.fileInput.addEventListener("change", async () => {
+    await addDraftAttachments(els.fileInput.files, "file");
+    els.fileInput.value = "";
+  });
+  els.attachmentDrafts.addEventListener("click", (event) => {
+    const remove = event.target.closest("[data-remove-attachment]");
+    if (!remove) return;
+    state.draftAttachments = state.draftAttachments.filter(
+      (attachment) => attachment.local_id !== remove.dataset.removeAttachment
+    );
+    renderAttachmentDrafts();
+    updateComposerState();
+  });
 
   els.chatFeed.addEventListener("click", (event) => {
     const summary = event.target.closest("[data-open-diary]");
     if (summary) openDiaryDetail(summary.dataset.openDiary);
     const retry = event.target.closest("[data-retry-chat]");
     if (retry) loadChat();
+    toggleAttachmentPanel(false);
   });
 
   els.calendarPrev.addEventListener("click", () => moveCalendarMonth(-1));
@@ -2062,20 +2570,6 @@ function bindEvents() {
     button.addEventListener("click", () => closeAllSheets());
   });
 
-  els.actionSheet.addEventListener("click", (event) => {
-    const item = event.target.closest("[data-action]");
-    if (!item) return;
-    const action = item.dataset.action;
-    if (action === "auto-diary") {
-      generateDiary(state.time.logical_date);
-    } else if (action === "manual-diary") {
-      closeAllSheets(true);
-      openEditor(state.time.logical_date);
-    } else if (action === "history") {
-      openHistory();
-    }
-  });
-
   els.historyBody.addEventListener("click", (event) => {
     const item = event.target.closest("[data-history-date]");
     if (item) openTranscript(item.dataset.historyDate);
@@ -2120,6 +2614,17 @@ function bindEvents() {
     if (diary && event.target.closest("[data-delete-diary]")) deleteDiary(diary);
   });
 
+  els.writerBack.addEventListener("click", () => requestCloseSubpage("writer"));
+  els.organizerBack.addEventListener("click", () =>
+    requestCloseSubpage("organizer")
+  );
+  els.organizerStart.addEventListener("click", () =>
+    generateDiary(state.organizer.date)
+  );
+  els.organizerWrite.addEventListener("click", () => {
+    if (state.organizer.date) openEditor(state.organizer.date);
+  });
+
   els.moodOptions.addEventListener("click", (event) => {
     const button = event.target.closest("[data-mood]");
     if (!button) return;
@@ -2151,13 +2656,24 @@ function bindEvents() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       if (!els.confirmLayer.hidden) closeConfirm();
+      else if (!els.attachmentPanel.hidden) toggleAttachmentPanel(false);
       else if (state.activeSheet) closeAllSheets();
+      else if (state.subpage) requestCloseSubpage(state.subpage);
       else if (state.detail.open) requestCloseDiaryDetail();
     }
   });
 
   window.addEventListener("popstate", () => {
-    const route = history.state?.yiyeDiary;
+    const historyRoute = history.state || {};
+    const subpageRoute = historyRoute.yiyeSubpage;
+    if (subpageRoute) {
+      closeDiaryDetail(true);
+      activateSubpage(subpageRoute);
+      return;
+    }
+
+    const route = historyRoute.yiyeDiary;
+    closeSubpageVisual();
     if (route && state.token && state.time) {
       openDiaryDetail(route.date, route.entryId, { restore: true });
     } else {
@@ -2177,7 +2693,7 @@ function bindEvents() {
     if (!document.hidden && state.token) {
       syncKeyboardLayout();
       checkDayChange(false);
-      checkAndroidUpdate();
+      checkAndroidUpdate(false, { force: true, autoInstall: true });
       if (state.currentPage === "chat" && !state.isSending) {
         loadChat({ silent: true });
       }
@@ -2208,7 +2724,7 @@ async function init() {
       els.appShell.hidden = false;
       await switchPage("chat", { forceLoad: true });
       scheduleRolloverCheck();
-      checkAndroidUpdate();
+      checkAndroidUpdate(false, { force: true, autoInstall: true });
     } catch (error) {
       if (error.status !== 401) showToast(error.message);
       forceSignOut(error.status === 401 ? "登录状态已失效" : "");

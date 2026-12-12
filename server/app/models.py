@@ -28,6 +28,9 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
     nickname: Mapped[str] = mapped_column(String(40), nullable=False)
     persona_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    ai_quota_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=100_000
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -50,6 +53,12 @@ class ChatMessage(Base):
     logical_date: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    attachments_json: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="[]",
+        server_default="[]",
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="messages")

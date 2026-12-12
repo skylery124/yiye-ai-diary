@@ -68,6 +68,10 @@ def run_schema_migrations() -> None:
     additions = {
         "users": {
             "persona_json": "TEXT NOT NULL DEFAULT '{}'",
+            "ai_quota_tokens": "INTEGER NOT NULL DEFAULT 100000",
+        },
+        "chat_messages": {
+            "attachments_json": "TEXT NOT NULL DEFAULT '[]'",
         },
     }
 
