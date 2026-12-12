@@ -30,6 +30,12 @@ class ChatBehaviorTests(unittest.TestCase):
         self.assertIn("不必突然自证“我是 AI”", prompt)
         self.assertIn("不要替用户解释感受来源", prompt)
         self.assertIn("用户问“吃饭了吗/睡了吗”", prompt)
+        self.assertIn("【接住今天发生的事】", prompt)
+        self.assertIn("先回应这件事带来的感受", prompt)
+        self.assertIn("留一个和这件事有关的接话口", prompt)
+        self.assertIn("不要换成解释性比喻", prompt)
+        self.assertIn("少说“我懂”“我理解”", prompt)
+        self.assertIn("不要急着分析对方为什么这么做", prompt)
 
     def test_short_answer_after_question_requires_a_statement(self) -> None:
         instruction = question_rhythm_instruction(
