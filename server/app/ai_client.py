@@ -582,7 +582,7 @@ async def curate_memory_book(
             else settings.ai_summary_model
         ),
         temperature=0.2,
-        max_tokens=1200,
+        max_tokens=2600,
         json_mode=True,
     )
     try:
