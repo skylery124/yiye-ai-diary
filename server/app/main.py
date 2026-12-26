@@ -674,7 +674,7 @@ def diary_stats(
 
 def _search_excerpt(content: str, needle: str) -> str:
     text = " ".join((content or "").split())
-    index = text.casefold().find(needle.casefold())
+    index = text.casefold().find(needle.casefold()) if needle else -1
     if index < 0:
         return text[:120] + ("…" if len(text) > 120 else "")
     start = max(0, index - 36)
@@ -686,36 +686,49 @@ def _search_excerpt(content: str, needle: str) -> str:
 
 @app.get("/v1/diaries/search")
 def search_diaries(
-    q: str = Query(min_length=1, max_length=60),
+    q: str = Query(default="", max_length=60),
     limit: int = Query(default=20, ge=1, le=50),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    offset: int = Query(default=0, ge=0, le=2**63 - 1),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
     needle = q.strip()
-    if not needle:
-        raise HTTPException(status_code=422, detail="请输入要搜索的内容")
-
-    diaries = list(
-        db.scalars(
-            select(Diary)
-            .where(
-                Diary.user_id == user.id,
-                or_(
-                    Diary.title.contains(needle, autoescape=True),
-                    Diary.content.contains(needle, autoescape=True),
-                    Diary.summary.contains(needle, autoescape=True),
-                    Diary.tags_json.contains(needle, autoescape=True),
-                    Diary.emotion_keywords_json.contains(needle, autoescape=True),
-                    Diary.memo.contains(needle, autoescape=True),
-                    Diary.mood.contains(needle, autoescape=True),
-                ),
+    filters = [Diary.user_id == user.id]
+    if start_date is not None:
+        _validate_diary_day(start_date)
+        filters.append(Diary.logical_date >= start_date)
+    if end_date is not None:
+        _validate_diary_day(end_date)
+        filters.append(Diary.logical_date <= end_date)
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(422, "开始日期不能晚于结束日期")
+    if not (needle or start_date or end_date):
+        raise HTTPException(422, "请输入关键词或选择日期")
+    if needle:
+        filters.append(
+            or_(
+                Diary.title.contains(needle, autoescape=True),
+                Diary.content.contains(needle, autoescape=True),
+                Diary.summary.contains(needle, autoescape=True),
+                Diary.tags_json.contains(needle, autoescape=True),
+                Diary.emotion_keywords_json.contains(needle, autoescape=True),
+                Diary.memo.contains(needle, autoescape=True),
+                Diary.mood.contains(needle, autoescape=True),
             )
-            .order_by(Diary.logical_date.desc(), Diary.id.desc())
-            .limit(limit)
-        ).all()
-    )
+        )
+
+    diaries = db.scalars(
+        select(Diary)
+        .where(*filters)
+        .order_by(Diary.logical_date.desc(), Diary.id.desc())
+        .offset(offset)
+        .limit(limit + 1)
+    ).all()
     return {
         "query": needle,
+        "next_offset": offset + limit if len(diaries) > limit else None,
         "items": [
             {
                 "id": item.id,
@@ -732,7 +745,7 @@ def search_diaries(
                     "emotion_keywords", []
                 ),
             }
-            for item in diaries
+            for item in diaries[:limit]
         ],
     }
 

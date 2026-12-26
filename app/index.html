@@ -10,7 +10,7 @@
     <meta name="theme-color" content="#21372b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>一页 · AI 日记</title>
-    <link rel="stylesheet" href="./styles.css?v=1.6.1" />
+    <link rel="stylesheet" href="./styles.css?v=1.6.2" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true">
@@ -316,7 +316,11 @@
             </div>
             <input id="albumInput" type="file" accept="image/*" multiple hidden />
             <input id="fileInput" type="file" multiple hidden />
-            <p class="composer-note"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>聊天记录保存在你的账号中</p>
+            <p class="composer-note">
+              <svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>
+              <span id="chatDraftStatus" role="status"></span>
+              <span class="composer-note-default">聊天记录保存在你的账号中</span>
+            </p>
           </div>
         </section>
 
@@ -429,6 +433,7 @@
             <svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>
             手动保存后，AI 不会自动覆盖这篇日记。
           </p>
+          <p class="writer-draft-status" id="writerDraftStatus" role="status"></p>
         </div>
         <div class="writer-footer">
           <button class="primary-button" type="submit" id="writerSaveButton">
@@ -506,10 +511,21 @@
           maxlength="60"
           aria-label="搜索日记"
         />
-        <button id="diarySearchClear" type="button" aria-label="清除搜索" hidden>
+        <button id="diarySearchClear" type="button" aria-label="清除关键词" hidden>
           <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
         </button>
       </form>
+      <div class="search-date-filters" role="group" aria-label="按日期筛选">
+        <label for="diarySearchStart">
+          <span>开始日期</span>
+          <input id="diarySearchStart" type="date" />
+        </label>
+        <label for="diarySearchEnd">
+          <span>结束日期</span>
+          <input id="diarySearchEnd" type="date" />
+        </label>
+        <button class="small-button" id="diarySearchClearDates" type="button" hidden>清除日期</button>
+      </div>
       <div class="search-page-scroll" id="diarySearchResults"></div>
     </section>
 
@@ -805,7 +821,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=1.6.1"></script>
-    <script src="./app.js?v=1.6.1"></script>
+    <script src="./config.js?v=1.6.2"></script>
+    <script src="./app.js?v=1.6.2"></script>
   </body>
 </html>

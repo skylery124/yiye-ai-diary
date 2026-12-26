@@ -74,6 +74,52 @@ class DiaryEntryTests(unittest.TestCase):
         day = self.client.get(self.day_url, headers=self.first).json()
         self.assertEqual([entry["id"] for entry in day["entries"]], [second_id])
 
+    def test_search_combines_dates_and_keyword_and_opens_exact_owned_entry(self) -> None:
+        with Session(self.engine) as db:
+            db.add_all([
+                Diary(id=1, user_id=11, logical_date="2026-01-17", title="去图书馆", content="借书", source="manual"),
+                Diary(id=2, user_id=11, logical_date=self.day, title="手写", content="去图书馆", source="manual"),
+                Diary(id=3, user_id=11, logical_date=self.day, title="AI 整理", content="午后", memo="预约图书馆", source="ai"),
+                Diary(id=4, user_id=11, logical_date="2026-01-19", title="去图书馆", content="还书", source="ai"),
+                Diary(id=5, user_id=22, logical_date=self.day, title="去图书馆", content="读书", source="manual"),
+                Diary(id=6, user_id=11, logical_date=self.day, title="散步", content="晴天", source="manual"),
+            ])
+            db.commit()
+
+        endpoint = "/v1/diaries/search"
+        params = {"q": "图书馆", "start_date": self.day, "end_date": self.day, "limit": 1}
+        first = self.client.get(endpoint, headers=self.first, params=params)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual([(item["id"], item["source"]) for item in first.json()["items"]], [(3, "ai")])
+        second = self.client.get(endpoint, headers=self.first, params={**params, "offset": first.json()["next_offset"]})
+        self.assertEqual([(item["id"], item["source"]) for item in second.json()["items"]], [(2, "manual")])
+        self.assertIsNone(second.json()["next_offset"])
+        for page in (first, second):
+            result = page.json()["items"][0]
+            detail = self.client.get(f"/v1/diaries/entries/{result['id']}", headers=self.first).json()["diary"]
+            self.assertEqual((detail["id"], detail["title"]), (result["id"], result["title"]))
+
+        cases = [
+            ({"start_date": self.day, "end_date": self.day}, [6, 3, 2]),
+            ({"start_date": self.day}, [4, 6, 3, 2]),
+            ({"end_date": self.day}, [6, 3, 2, 1]),
+            ({"q": "图书馆"}, [4, 3, 2, 1]),
+            ({"q": "%"}, []),
+        ]
+        for filters, ids in cases:
+            with self.subTest(filters=filters):
+                response = self.client.get(endpoint, headers=self.first, params=filters)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([item["id"] for item in response.json()["items"]], ids)
+
+    def test_search_rejects_invalid_dates_and_empty_filters(self) -> None:
+        for filters in ({}, {"q": "  "}, {"start_date": "2026-02-30"}, {"end_date": "20260118"},
+                        {"start_date": "2026-01-19", "end_date": self.day}, {"q": "a", "offset": -1}):
+            with self.subTest(filters=filters):
+                response = self.client.get("/v1/diaries/search", headers=self.first, params=filters)
+                self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.get("/v1/diaries/search", params={"q": "手写"}).status_code, 401)
+
     def test_ai_entries_only_use_new_user_records_and_coexist_with_manual(self) -> None:
         manual = {"title": "手写", "content": "一小段", "mood": "平静"}
         self.client.post(self.day_url, json=manual, headers=self.first)

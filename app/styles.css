@@ -1274,6 +1274,10 @@ svg {
   white-space: nowrap;
 }
 
+#chatDraftStatus:not(:empty) + .composer-note-default {
+  display: none;
+}
+
 .web-sources {
   color: var(--ink);
   font-size: 11px;
@@ -3801,6 +3805,49 @@ svg {
   height: 12px;
 }
 
+.search-date-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 8px;
+  flex: none;
+  margin: 0 20px 10px;
+}
+
+.search-date-filters label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 5px 8px 3px;
+  color: var(--muted);
+  font-size: 11px;
+  background: var(--paper-strong);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.search-date-filters input {
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+}
+
+.search-date-filters button {
+  grid-column: 2;
+  justify-self: end;
+}
+
+.search-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+
 .search-page-scroll {
   flex: 1;
   min-height: 0;
@@ -3992,6 +4039,16 @@ svg {
   width: 11px;
   height: 11px;
   margin-top: 1px;
+}
+
+.writer-draft-status {
+  margin: 6px 1px 0;
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.writer-draft-status:empty {
+  margin: 0;
 }
 
 .organizer-scroll {

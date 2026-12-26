@@ -6,7 +6,7 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.7.2"
 SUPPORTED_ENVIRONMENTS = {"development", "test", "production"}
 
 

@@ -4,7 +4,7 @@ services:
   api:
     build:
       context: ./server
-    image: yiye-api:1.7.1
+    image: yiye-api:1.7.2
     restart: unless-stopped
     env_file:
       - ./.env

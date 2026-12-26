@@ -102,7 +102,10 @@ const state = {
   selectedDate: null,
   search: {
     query: "",
+    startDate: "",
+    endDate: "",
     results: [],
+    nextOffset: null,
     loading: false,
     error: "",
     requestId: 0,
@@ -125,6 +128,7 @@ const state = {
   editorDate: null,
   editorDiary: null,
   editorMood: "平静",
+  editorBaseline: null,
   subpage: null,
   organizer: {
     date: null,
@@ -133,10 +137,10 @@ const state = {
     requestId: 0,
   },
   voiceRecognition: null,
+  voiceDraft: null,
   voiceListening: false,
   recording: null,
   nativeVoicePlugin: null,
-  nativeVoiceListeners: [],
   rolloverTimer: null,
   rolloverCheckBusy: false,
   signingOut: false,
@@ -172,6 +176,7 @@ const els = {
   webSearchHint: document.querySelector("#webSearchHint"),
   voiceHint: document.querySelector("#voiceHint"),
   chatInput: document.querySelector("#chatInput"),
+  chatDraftStatus: document.querySelector("#chatDraftStatus"),
   composer: document.querySelector(".composer"),
   sendButton: document.querySelector("#sendButton"),
   micButton: document.querySelector("#micButton"),
@@ -195,6 +200,9 @@ const els = {
   diarySearchForm: document.querySelector("#diarySearchForm"),
   diarySearchInput: document.querySelector("#diarySearchInput"),
   diarySearchClear: document.querySelector("#diarySearchClear"),
+  diarySearchStart: document.querySelector("#diarySearchStart"),
+  diarySearchEnd: document.querySelector("#diarySearchEnd"),
+  diarySearchClearDates: document.querySelector("#diarySearchClearDates"),
   diarySearchPage: document.querySelector("#diarySearchPage"),
   diarySearchResults: document.querySelector("#diarySearchResults"),
   diarySearchBack: document.querySelector("#diarySearchBack"),
@@ -216,6 +224,7 @@ const els = {
   editorTitle: document.querySelector("#editorTitle"),
   editorContent: document.querySelector("#editorContent"),
   editorTags: document.querySelector("#editorTags"),
+  writerDraftStatus: document.querySelector("#writerDraftStatus"),
   editorSaveTop: document.querySelector("#editorSaveTop"),
   moodOptions: document.querySelector("#moodOptions"),
   personaSheet: document.querySelector("#personaSheet"),
@@ -285,6 +294,41 @@ function safeJson(value) {
     return JSON.parse(value);
   } catch {
     return null;
+  }
+}
+
+function draftKey(slot) {
+  return state.token && state.user?.id != null
+    ? JSON.stringify(["yiye-draft", API_BASE, state.user.id, slot])
+    : "";
+}
+
+function readStoredDraft(key) {
+  if (!key) return null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(key, value, status) {
+  if (!key) return;
+  let message = value ? "草稿已保存到此设备" : "";
+  try {
+    if (value) localStorage.setItem(key, JSON.stringify(value));
+    else localStorage.removeItem(key);
+  } catch {
+    message = "设备存储不可用，草稿暂未保存";
+  }
+  if (status && status.textContent !== message) status.textContent = message;
+}
+
+function clearSubmittedDraft(key, stored, status) {
+  if (stored !== null && readStoredDraft(key) === stored) {
+    writeDraft(key, null, status);
+  } else if (status) {
+    status.textContent = "";
   }
 }
 
@@ -473,7 +517,9 @@ async function request(path, options = {}) {
 
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && auth) {
-    forceSignOut("登录状态已失效，请重新登录");
+    if (requestHeaders.Authorization === `Bearer ${state.token}`) {
+      forceSignOut("登录状态已失效，请重新登录");
+    }
     throw new ApiError("登录状态已失效", 401, data);
   }
   if (!response.ok) {
@@ -512,6 +558,12 @@ function forceSignOut(message) {
   if (state.signingOut) return;
   state.signingOut = true;
   cancelCloudVoice();
+  const wasListening = state.voiceDraft !== null;
+  state.voiceDraft = null;
+  state.voiceRecognition?.abort();
+  state.voiceRecognition = null;
+  if (wasListening) state.nativeVoicePlugin?.stop().catch(() => {});
+  state.voiceListening = false;
   clearAuth();
   clearTimeout(state.rolloverTimer);
   closeDiaryDetail(true);
@@ -530,19 +582,23 @@ function forceSignOut(message) {
   state.diaryStats = null;
   state.diaryStatsLoading = false;
   state.selectedDate = null;
-  state.search = {
-    query: "",
-    results: [],
-    loading: false,
-    error: "",
-    requestId: 0,
-    timer: null,
-  };
-  if (els.diarySearchInput) els.diarySearchInput.value = "";
-  if (els.diarySearchResults) els.diarySearchResults.innerHTML = "";
+  clearDiarySearch();
   state.profile = null;
   state.aiConfig = { providers: [], status: null, loading: false };
   state.draftAttachments = [];
+  state.attachmentsPreparing = false;
+  state.isSending = false;
+  state.isSearchingWeb = false;
+  els.chatInput.value = "";
+  els.chatDraftStatus.textContent = "";
+  state.editorDate = null;
+  state.editorDiary = null;
+  state.editorBaseline = null;
+  state.editorMood = "平静";
+  els.editorForm.reset();
+  els.writerDraftStatus.textContent = "";
+  setEditorSaving(false);
+  hideBusy();
   state.organizer = {
     date: null,
     messages: [],
@@ -550,6 +606,7 @@ function forceSignOut(message) {
     requestId: state.organizer.requestId + 1,
   };
   renderAttachmentDrafts();
+  updateComposerState();
   if (message) showToast(message);
   state.signingOut = false;
 }
@@ -566,6 +623,7 @@ function completeAuth(data, message) {
 }
 
 async function startApp() {
+  restoreChatDraft();
   try {
     await loadServerTime();
     await switchPage("chat", { forceLoad: true });
@@ -670,6 +728,30 @@ async function switchPage(page, options = {}) {
 
 /* Chat */
 
+function persistChatDraft() {
+  const text = els.chatInput.value;
+  const attachments = state.draftAttachments;
+  writeDraft(
+    draftKey("chat"),
+    text || attachments.length ? { text, attachments } : null,
+    els.chatDraftStatus
+  );
+}
+
+function restoreChatDraft() {
+  const draft = safeJson(readStoredDraft(draftKey("chat")));
+  els.chatInput.value = typeof draft?.text === "string" ? draft.text.slice(0, els.chatInput.maxLength) : "";
+  state.draftAttachments = Array.isArray(draft?.attachments)
+    ? draft.attachments.filter((item) => typeof item?.local_id === "string" &&
+        typeof item.name === "string" && ["file", "image"].includes(item.kind)).slice(0, 3)
+    : [];
+  els.chatDraftStatus.textContent = els.chatInput.value || state.draftAttachments.length
+    ? "已恢复本机草稿"
+    : "";
+  renderAttachmentDrafts();
+  updateComposerState();
+}
+
 function setWebSearch(enabled) {
   els.webSearchToggle.setAttribute("aria-pressed", String(enabled));
   els.webSearchToggle.title = enabled ? "联网搜索已开启，仅用于本条" : "联网搜索";
@@ -683,6 +765,9 @@ function updateComposerState() {
   els.composer.classList.toggle("has-text", hasText);
   els.composer.classList.toggle("has-content", hasContent);
   els.webSearchToggle.disabled = state.isSending;
+  els.chatInput.readOnly = state.isSending || !!state.voiceDraft;
+  els.plusButton.disabled = state.isSending;
+  els.attachmentDrafts.inert = state.isSending;
   const phase = state.recording?.phase;
   const listening = state.voiceListening || phase === "recording";
   const voiceLabel =
@@ -697,7 +782,7 @@ function updateComposerState() {
   els.micButton.title = voiceLabel;
   els.voiceHint.textContent = phase ? voiceLabel : "";
   els.sendButton.disabled =
-    state.isSending || state.attachmentsPreparing || !!phase || !hasContent;
+    state.isSending || state.attachmentsPreparing || !!phase || !!state.voiceDraft || !hasContent;
 }
 
 function formatFileSize(bytes) {
@@ -889,11 +974,13 @@ function renderChat(options = {}) {
 }
 
 async function loadChat(options = {}) {
+  const token = state.token;
   if (!options.silent) {
     els.chatFeed.innerHTML = '<div class="feed-loading"><span></span>正在打开今天这一页…</div>';
   }
   try {
     const data = await request("/chat");
+    if (state.token !== token) return;
     state.chat = {
       date: data.date,
       messages: data.messages || [],
@@ -907,7 +994,7 @@ async function loadChat(options = {}) {
     }
     renderChat({ scroll: !options.silent });
   } catch (error) {
-    if (error.status !== 401) {
+    if (state.token === token && error.status !== 401) {
       els.chatFeed.innerHTML = `
         <div class="feed-loading">
           <span></span>${escapeHtml(error.message)}
@@ -1030,7 +1117,8 @@ async function attachmentFromFile(file, kind) {
 
 async function addDraftAttachments(fileList, kind) {
   const files = [...(fileList || [])];
-  if (!files.length) return;
+  const token = state.token;
+  if (!token || !files.length || state.isSending || state.attachmentsPreparing) return;
   const remaining = 3 - state.draftAttachments.length;
   if (remaining <= 0) {
     showToast("每条记录最多添加 3 个附件");
@@ -1044,15 +1132,21 @@ async function addDraftAttachments(fileList, kind) {
   try {
     for (const file of selected) {
       const attachment = await attachmentFromFile(file, kind);
-      if (attachment) state.draftAttachments.push(attachment);
+      if (state.token !== token) break;
+      if (attachment) {
+        state.draftAttachments.push(attachment);
+        persistChatDraft();
+      }
       renderAttachmentDrafts();
       updateComposerState();
     }
   } finally {
-    state.attachmentsPreparing = false;
-    renderAttachmentDrafts();
-    updateComposerState();
-    toggleAttachmentPanel(false);
+    if (state.token === token) {
+      state.attachmentsPreparing = false;
+      renderAttachmentDrafts();
+      updateComposerState();
+      toggleAttachmentPanel(false);
+    }
   }
 }
 
@@ -1094,6 +1188,7 @@ function renderAttachmentDrafts() {
 
 async function sendChat(event) {
   event.preventDefault();
+  const token = state.token;
   const text = els.chatInput.value.trim();
   const pendingAttachments = state.draftAttachments.map((attachment) => ({
     kind: attachment.kind,
@@ -1103,7 +1198,8 @@ async function sendChat(event) {
     preview_data: attachment.preview_data || null,
     text_excerpt: attachment.text_excerpt || null,
   }));
-  if ((!text && !pendingAttachments.length) || state.isSending || state.attachmentsPreparing || state.recording) {
+  if (!token || (!text && !pendingAttachments.length) || state.isSending ||
+      state.attachmentsPreparing || state.recording || state.voiceDraft) {
     return;
   }
   const webSearch = els.webSearchToggle.getAttribute("aria-pressed") === "true";
@@ -1115,9 +1211,9 @@ async function sendChat(event) {
   state.isSending = true;
   state.isSearchingWeb = webSearch;
   setWebSearch(false);
-  els.chatInput.value = "";
-  state.draftAttachments = [];
-  renderAttachmentDrafts();
+  const key = draftKey("chat");
+  persistChatDraft();
+  const stored = readStoredDraft(key);
   toggleAttachmentPanel(false);
   updateComposerState();
   const optimisticId = `local-${Date.now()}`;
@@ -1142,9 +1238,14 @@ async function sendChat(event) {
       timeout: 120000,
     });
 
+    const sameSession = state.token === token;
+    clearSubmittedDraft(key, stored, sameSession ? els.chatDraftStatus : null);
+    if (!sameSession) return;
+    els.chatInput.value = "";
+    state.draftAttachments = [];
+    renderAttachmentDrafts();
     if (data.date !== previousDate) {
       if (state.time) state.time.logical_date = data.date;
-      state.isSending = false;
       await loadServerTime();
       await loadChat();
       showToast("已经跨过凌晨 4 点，这段话写进了新的一天");
@@ -1156,25 +1257,18 @@ async function sendChat(event) {
     );
     state.chat.messages.push(data.user_message, data.assistant_message);
   } catch (error) {
-    if (error.status !== 401) {
+    if (state.token === token && error.status !== 401) {
       showToast(error.message);
-      if (webSearch && error.status === 503 && !els.chatInput.value) {
-        els.chatInput.value = text;
-      }
-      if (!state.draftAttachments.length) {
-        state.draftAttachments = pendingAttachments.map((attachment) => ({
-          ...attachment,
-          local_id: `restore-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        }));
-        renderAttachmentDrafts();
-      }
+      state.chat.messages = state.chat.messages.filter((message) => message.id !== optimisticId);
       await loadChat({ silent: true });
     }
   } finally {
-    state.isSending = false;
-    state.isSearchingWeb = false;
-    updateComposerState();
-    renderChat();
+    if (state.token === token) {
+      state.isSending = false;
+      state.isSearchingWeb = false;
+      updateComposerState();
+      renderChat();
+    }
   }
 }
 
@@ -1477,11 +1571,6 @@ function renderDiaryStats() {
   `;
 }
 
-function updateDiarySearchClear() {
-  if (!els.diarySearchClear) return;
-  els.diarySearchClear.hidden = !els.diarySearchInput.value.trim();
-}
-
 function renderSearchIdle() {
   if (!els.diarySearchResults) return;
   els.diarySearchResults.innerHTML = `
@@ -1489,8 +1578,8 @@ function renderSearchIdle() {
       <span class="search-page-mark">
         <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
       </span>
-      <h2>从旧日里，找一句话</h2>
-      <p>标题、正文、摘要、标签、情绪词和碎碎念都可以搜。记不清原话也没关系，记得一个名字、一家店就够了。</p>
+      <h2>查找手写与 AI 日记</h2>
+      <p>输入关键词，或选日期查看那段时间的日记。</p>
       <div class="search-hints" aria-label="搜索示例">
         <button type="button" data-search-suggestion="开心">开心</button>
         <button type="button" data-search-suggestion="疲惫">疲惫</button>
@@ -1502,35 +1591,35 @@ function renderSearchIdle() {
 }
 
 function renderSearchState() {
-  const { query, results, loading, error } = state.search;
+  const { query, startDate, endDate, results, nextOffset, loading, error } = state.search;
   if (!els.diarySearchResults) return;
-  if (!query) {
+  if (!query && !startDate && !endDate) {
     renderSearchIdle();
     return;
   }
 
   let content = `
     <div class="search-results-heading">
-      <h2>“${escapeHtml(query)}”</h2>
-      <span>${loading ? "正在寻找" : `${results.length} 篇相关日记`}</span>
+      <h2>${query ? `“${escapeHtml(query)}”` : "日期筛选结果"}</h2>
+      <span>${loading && !results.length ? "正在搜索" : `${results.length} 篇日记`}</span>
     </div>
   `;
 
-  if (loading) {
-    content += '<div class="selected-loading"><span></span>正在翻找这一页记忆…</div>';
-  } else if (error) {
+  if (loading && !results.length) {
+    content += '<div class="selected-loading"><span></span>正在搜索…</div>';
+  } else if (error && !results.length) {
     content += `
       <div class="search-empty">
         <h3>搜索暂时没有完成</h3>
         <p>${escapeHtml(error)}</p>
-        <button class="small-button" type="button" data-retry-search>再试一次</button>
+        ${startDate && endDate && startDate > endDate ? "" : '<button class="small-button" type="button" data-retry-search>再试一次</button>'}
       </div>
     `;
   } else if (!results.length) {
     content += `
       <div class="search-empty">
-        <h3>没有找到相近的一页</h3>
-        <p>试试更短的关键词，或只记得的一个名字、一个地点。</p>
+        <h3>没有找到日记</h3>
+        <p>${startDate || endDate ? "试试扩大日期范围或换个关键词。" : "试试更短的关键词。"}</p>
       </div>
     `;
   } else {
@@ -1541,12 +1630,12 @@ function renderSearchState() {
             (item) => `
               <button class="search-result" type="button" data-entry-id="${Number(item.id)}" data-entry-date="${escapeHtml(item.date)}">
                 <span class="search-result-top">
-                  <time>${formatShortDate(item.date)} · ${escapeHtml(item.mood)}${
+                  <time datetime="${escapeHtml(item.date)}">${escapeHtml(item.date)} · ${escapeHtml(item.mood)}${
                     item.emotion_keywords?.length
                       ? ` · ${item.emotion_keywords.map((word) => escapeHtml(word)).join(" · ")}`
                       : ""
                   }</time>
-                  <span class="source-label">${item.source === "manual" ? "手写" : "AI 整理"}</span>
+                  <span class="source-label">${item.source === "manual" ? "手写日记" : "AI 日记"}</span>
                 </span>
                 <h3>${escapeHtml(item.title)}</h3>
                 <p>${escapeHtml(item.snippet || item.summary || "")}</p>
@@ -1556,67 +1645,70 @@ function renderSearchState() {
           .join("")}
       </div>
     `;
+    if (nextOffset !== null) {
+      content += `
+        <div class="search-more">
+          <button class="small-button" type="button" data-more-search ${loading ? "disabled" : ""}>
+            ${loading ? "正在加载…" : error ? "重新加载更多" : "加载更多"}
+          </button>
+        </div>
+      `;
+    }
   }
 
   els.diarySearchResults.innerHTML = content;
 }
 
-async function performDiarySearch(query, requestId) {
-  if (!query || requestId !== state.search.requestId) return;
+async function performDiarySearch(requestId, offset = 0) {
+  if (requestId !== state.search.requestId) return;
+  const { query, startDate, endDate } = state.search;
+  const params = new URLSearchParams({ limit: "30", offset: String(offset) });
+  if (query) params.set("q", query);
+  if (startDate) params.set("start_date", startDate);
+  if (endDate) params.set("end_date", endDate);
+  const scrollTop = els.diarySearchResults.scrollTop;
   state.search.loading = true;
   state.search.error = "";
   renderSearchState();
+  if (offset) els.diarySearchResults.scrollTop = scrollTop;
   try {
-    const data = await request(
-      `/diaries/search?q=${encodeURIComponent(query)}&limit=30`
-    );
+    const data = await request(`/diaries/search?${params}`);
     if (requestId !== state.search.requestId) return;
-    state.search.results = data.items || [];
+    state.search.results = [...state.search.results, ...data.items];
+    state.search.nextOffset = data.next_offset ?? null;
   } catch (error) {
     if (requestId !== state.search.requestId) return;
     if (error.status !== 401) state.search.error = error.message;
-    state.search.results = [];
   } finally {
     if (requestId === state.search.requestId) {
       state.search.loading = false;
       renderSearchState();
+      if (offset) els.diarySearchResults.scrollTop = scrollTop;
     }
   }
 }
 
-function scheduleDiarySearch() {
+function scheduleDiarySearch(delay = 320) {
   clearTimeout(state.search.timer);
   const query = els.diarySearchInput.value.trim();
-  updateDiarySearchClear();
-  state.search.query = query;
-  state.search.error = "";
-  const requestId = ++state.search.requestId;
-
-  if (!query) {
-    state.search.results = [];
-    state.search.loading = false;
-    renderSearchState();
-    return;
-  }
-
-  state.search.results = [];
-  state.search.loading = true;
+  const startDate = els.diarySearchStart.value;
+  const endDate = els.diarySearchEnd.value;
+  const error = startDate && endDate && startDate > endDate ? "开始日期不能晚于结束日期" : "";
+  const loading = Boolean(query || startDate || endDate) && !error;
+  const requestId = state.search.requestId + 1;
+  state.search = { query, startDate, endDate, error, loading, requestId, results: [], nextOffset: null, timer: null };
+  els.diarySearchClear.hidden = !query;
+  els.diarySearchClearDates.hidden = !startDate && !endDate;
   renderSearchState();
-  state.search.timer = setTimeout(
-    () => performDiarySearch(query, requestId),
-    320
-  );
+  els.diarySearchResults.scrollTop = 0;
+  if (loading) state.search.timer = setTimeout(() => performDiarySearch(requestId), delay);
 }
 
 function clearDiarySearch() {
-  clearTimeout(state.search.timer);
-  state.search = {
-    query: "", results: [], loading: false, error: "",
-    requestId: state.search.requestId + 1, timer: null,
-  };
-  els.diarySearchInput.value = "";
-  updateDiarySearchClear();
-  renderSearchState();
+  els.diarySearchForm.reset();
+  els.diarySearchStart.value = "";
+  els.diarySearchEnd.value = "";
+  scheduleDiarySearch(0);
 }
 
 function openDiarySearch() {
@@ -1636,7 +1728,6 @@ function selectCalendarDay(date) {
 
 function moveCalendarMonth(offset) {
   if (!state.calendar.year) return;
-  if (state.search.query) clearDiarySearch();
   let year = state.calendar.year;
   let month = state.calendar.month + offset;
   if (month < 1) {
@@ -1653,7 +1744,6 @@ function moveCalendarMonth(offset) {
 
 function goToTodayCalendar() {
   if (!state.time) return;
-  if (state.search.query) clearDiarySearch();
   const [year, month] = state.time.logical_date.split("-").map(Number);
   loadCalendarMonth({
     year,
@@ -1936,8 +2026,28 @@ function bindNativeBackNavigation() {
   });
 }
 
+function editorDraftKey(date, diary) {
+  return draftKey(diary ? `edit:${diary.id}` : `write:${date}`);
+}
+
+function persistEditorDraft() {
+  if (!state.editorBaseline) return;
+  const fields = {
+    title: els.editorTitle.value,
+    content: els.editorContent.value,
+    tags: els.editorTags.value,
+    mood: state.editorMood,
+  };
+  const changes = Object.entries(fields).filter(([name, value]) => value !== state.editorBaseline[name]);
+  writeDraft(
+    editorDraftKey(state.editorDate, state.editorDiary),
+    changes.length ? Object.fromEntries(changes) : null,
+    els.writerDraftStatus
+  );
+}
+
 function openEditor(date, diary = null) {
-  if (!date) return;
+  if (!date || els.writerSaveButton.disabled) return;
   if (date > state.time?.logical_date) {
     showToast("还不能写给未来的日记");
     return;
@@ -1945,12 +2055,21 @@ function openEditor(date, diary = null) {
 
   state.editorDate = date;
   state.editorDiary = diary;
-  state.editorMood = diary?.mood && MOODS.includes(diary.mood) ? diary.mood : "平静";
+  const baseline = {
+    title: diary?.title || "",
+    content: diary?.content || "",
+    tags: (diary?.tags || []).join("，"),
+    mood: MOODS.includes(diary?.mood) ? diary.mood : "平静",
+  };
+  state.editorBaseline = baseline;
+  const draft = safeJson(readStoredDraft(editorDraftKey(date, diary)));
+  state.editorMood = MOODS.includes(draft?.mood) ? draft.mood : baseline.mood;
   els.writerPageTitle.textContent = diary ? "修改日记" : "写日记";
   els.editorDate.textContent = formatLongDate(date);
-  els.editorTitle.value = diary?.title || "";
-  els.editorContent.value = diary?.content || "";
-  els.editorTags.value = (diary?.tags || []).join("，");
+  els.editorTitle.value = typeof draft?.title === "string" ? draft.title : baseline.title;
+  els.editorContent.value = typeof draft?.content === "string" ? draft.content : baseline.content;
+  els.editorTags.value = typeof draft?.tags === "string" ? draft.tags : baseline.tags;
+  els.writerDraftStatus.textContent = draft ? "已恢复本机草稿" : "";
   els.moodOptions.querySelectorAll("[data-mood]").forEach((button) => {
     button.classList.toggle("is-selected", button.dataset.mood === state.editorMood);
   });
@@ -2039,9 +2158,16 @@ async function openOrganizer(date) {
   }
 }
 
+function setEditorSaving(saving) {
+  els.editorSaveTop.disabled = saving;
+  els.writerSaveButton.disabled = saving;
+  els.editorForm.inert = saving;
+}
+
 async function saveEditor(event) {
   event?.preventDefault();
-  if (!state.editorDate) return;
+  const token = state.token;
+  if (!token || !state.editorDate || els.writerSaveButton.disabled) return;
   const title = els.editorTitle.value.trim();
   const content = els.editorContent.value.trim();
   if (!title) {
@@ -2060,9 +2186,11 @@ async function saveEditor(event) {
     .filter(Boolean)
     .slice(0, 6);
 
+  const key = editorDraftKey(state.editorDate, state.editorDiary);
+  persistEditorDraft();
+  const stored = readStoredDraft(key);
   showBusy("正在保存这一页…");
-  els.editorSaveTop.disabled = true;
-  els.writerSaveButton.disabled = true;
+  setEditorSaving(true);
   try {
     const editorEntry = state.editorDiary;
     const opened = state.detail.open;
@@ -2077,21 +2205,26 @@ async function saveEditor(event) {
         tags,
       }),
     });
+    const sameSession = state.token === token;
+    clearSubmittedDraft(key, stored, sameSession ? els.writerDraftStatus : null);
+    if (!sameSession) return;
     const saved = data.diary;
     state.profile = null;
     state.selectedDate = saved.date;
     await refreshDataAfterDiaryChange(saved.date, { openDate: saved.date });
+    if (state.token !== token) return;
     closeSubpageVisual();
     showToast("这一页已经保存");
     await openDiaryDetail(saved.date, editorEntry && opened ? saved.id : null, {
       replace: wasSubpage,
     });
   } catch (error) {
-    if (error.status !== 401) showToast(error.message);
+    if (state.token === token && error.status !== 401) showToast(error.message);
   } finally {
-    hideBusy();
-    els.editorSaveTop.disabled = false;
-    els.writerSaveButton.disabled = false;
+    if (state.token === token) {
+      hideBusy();
+      setEditorSaving(false);
+    }
   }
 }
 
@@ -2147,11 +2280,8 @@ async function refreshDataAfterDiaryChange(date, options = {}) {
   if (state.currentPage === "chat" || state.chat.date === date) {
     await loadChat({ silent: true });
   }
-  if (state.search.query && state.currentPage === "diary") {
-    await performDiarySearch(
-      state.search.query,
-      ++state.search.requestId
-    );
+  if (state.search.query || state.search.startDate || state.search.endDate) {
+    scheduleDiarySearch(0);
   }
   if (state.currentPage === "profile") state.profile = null;
 }
@@ -2164,19 +2294,23 @@ async function deleteDiary(diary) {
     text: "日记会被删除，但这一天的对话仍会保留。你可以之后再重新整理。",
     confirmLabel: "删除",
     onConfirm: async () => {
+      const token = state.token;
+      const key = editorDraftKey(date, diary);
       showBusy("正在删除这一页…");
       closeAllSheets();
       try {
         await request(`/diaries/entries/${id}`, { method: "DELETE" });
+        if (state.token !== token) return;
+        writeDraft(key, null, els.writerDraftStatus);
         if (history.state?.yiyeDiary?.fromDay) history.back();
         else await openDiaryDetail(date, null, { replace: true });
         state.profile = null;
         await refreshDataAfterDiaryChange(date, { openDate: date });
         showToast("这一页已经删除");
       } catch (error) {
-        if (error.status !== 401) showToast(error.message);
+        if (state.token === token && error.status !== 401) showToast(error.message);
       } finally {
-        hideBusy();
+        if (state.token === token) hideBusy();
       }
     },
   });
@@ -3335,10 +3469,7 @@ async function finishCloudVoice(recording) {
       showToast("没有识别到文字，请重试");
       return;
     }
-    const draft = els.chatInput.value;
-    const combined = draft && !/\s$/.test(draft) ? `${draft} ${text}` : draft + text;
-    els.chatInput.value = combined.slice(0, els.chatInput.maxLength);
-    if (combined.length > els.chatInput.maxLength) showToast("输入框已达到字数上限");
+    applyVoiceTranscript(text);
   } catch (error) {
     if (state.recording === recording) showToast(error.message || "语音转写失败，请重试");
   } finally {
@@ -3356,10 +3487,13 @@ function setVoiceListening(listening) {
   updateComposerState();
 }
 
-function applyVoiceTranscript(transcript) {
+function applyVoiceTranscript(transcript, draft = els.chatInput.value) {
   const text = String(transcript || "").trim();
-  if (!text) return;
-  els.chatInput.value = text;
+  if (!text || !state.token || state.isSending) return;
+  const combined = draft && !/\s$/.test(draft) ? `${draft} ${text}` : draft + text;
+  els.chatInput.value = combined.slice(0, els.chatInput.maxLength);
+  if (combined.length > els.chatInput.maxLength) showToast("输入框已达到字数上限");
+  persistChatDraft();
   updateComposerState();
 }
 
@@ -3386,15 +3520,6 @@ async function prepareNativeVoice(plugin) {
       return false;
     }
 
-    const partialHandle = await plugin.addListener("partialResults", (data) => {
-      const matches = Array.isArray(data?.matches) ? data.matches : [];
-      applyVoiceTranscript(matches[0]);
-    });
-    const stateHandle = await plugin.addListener("listeningState", (data) => {
-      if (data?.status === "stopped") setVoiceListening(false);
-    });
-
-    state.nativeVoiceListeners = [partialHandle, stateHandle];
     state.nativeVoicePlugin = plugin;
     return true;
   } catch {
@@ -3404,67 +3529,77 @@ async function prepareNativeVoice(plugin) {
 }
 
 async function toggleNativeVoice(plugin) {
-  if (state.voiceListening) {
+  if (state.voiceDraft) {
+    if (!state.voiceListening) return;
     try {
       await plugin.stop();
     } catch {
-      // The listeningState listener will still restore the composer.
+      showToast("语音输入暂时无法停止");
     }
-    setVoiceListening(false);
     return;
   }
 
-  if (!(await prepareNativeVoice(plugin))) return;
-  setVoiceListening(true);
-  showToast("正在听，请直接说话");
+  const draft = { text: els.chatInput.value };
+  state.voiceDraft = draft;
+  updateComposerState();
   try {
+    if (!(await prepareNativeVoice(plugin)) || state.voiceDraft !== draft) return;
+    setVoiceListening(true);
+    showToast("正在听，请直接说话");
     const result = await plugin.start({
       language: "zh-CN",
       maxResults: 1,
       prompt: "",
-      partialResults: true,
+      partialResults: false,
       popup: false,
     });
-    const matches = Array.isArray(result?.matches) ? result.matches : [];
-    applyVoiceTranscript(matches[0]);
+    if (state.voiceDraft === draft) applyVoiceTranscript(result?.matches?.[0], draft.text);
   } catch {
-    showToast("语音输入没有完成，可以改用键盘输入");
+    if (state.voiceDraft === draft) showToast("语音输入没有完成，可以改用键盘输入");
   } finally {
-    setVoiceListening(false);
+    if (state.voiceDraft === draft) {
+      state.voiceDraft = null;
+      setVoiceListening(false);
+    }
   }
 }
 
 function setupVoiceRecognition() {
-  if (state.voiceRecognition || state.voiceListening) return state.voiceRecognition;
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!Recognition) return null;
 
   const recognition = new Recognition();
+  const draft = { text: els.chatInput.value };
   recognition.lang = "zh-CN";
   recognition.interimResults = true;
   recognition.continuous = false;
 
   recognition.onstart = () => {
+    if (state.voiceRecognition !== recognition) return;
     setVoiceListening(true);
     showToast("正在听，请直接说话");
   };
   recognition.onresult = (event) => {
-    let transcript = "";
-    for (let index = event.resultIndex; index < event.results.length; index += 1) {
-      transcript += event.results[index][0].transcript;
-    }
-    applyVoiceTranscript(transcript);
+    if (state.voiceRecognition !== recognition) return;
+    const transcript = Array.from(event.results, (result) => result[0].transcript).join("");
+    applyVoiceTranscript(transcript, draft.text);
   };
   recognition.onerror = (event) => {
+    if (state.voiceRecognition !== recognition) return;
     if (event.error !== "aborted" && event.error !== "no-speech") {
       showToast("语音输入没有完成，可以改用键盘输入");
     }
   };
   recognition.onend = () => {
+    if (state.voiceRecognition !== recognition) return;
+    state.voiceRecognition = null;
+    state.voiceDraft = null;
     setVoiceListening(false);
   };
 
   state.voiceRecognition = recognition;
+  state.voiceDraft = draft;
+  updateComposerState();
   return recognition;
 }
 
@@ -3474,8 +3609,8 @@ async function toggleVoiceInput() {
     finishCloudVoice(state.recording);
     return;
   }
-  if (state.recording || state.isSending) return;
-  if (state.chat.voiceInputAvailable && !state.voiceListening &&
+  if (!state.token || state.recording || state.isSending) return;
+  if (state.chat.voiceInputAvailable && !state.voiceDraft &&
       navigator.mediaDevices?.getUserMedia && window.AudioContext && window.AudioWorkletNode) {
     await startCloudVoice();
     return;
@@ -3486,18 +3621,19 @@ async function toggleVoiceInput() {
     return;
   }
 
+  if (state.voiceRecognition) {
+    if (state.voiceListening) state.voiceRecognition.stop();
+    return;
+  }
   const recognition = setupVoiceRecognition();
   if (!recognition) {
     showToast("当前设备暂不支持语音输入，可以先用文字记录");
     return;
   }
-  if (state.voiceListening) {
-    recognition.stop();
-    return;
-  }
   try {
     recognition.start();
   } catch {
+    recognition.onend();
     showToast("语音输入暂时不可用");
   }
 }
@@ -3607,7 +3743,10 @@ function bindEvents() {
     });
   });
 
-  els.chatInput.addEventListener("input", updateComposerState);
+  els.chatInput.addEventListener("input", () => {
+    persistChatDraft();
+    updateComposerState();
+  });
   els.chatInput.addEventListener("focus", () => toggleAttachmentPanel(false));
   document.addEventListener("focusin", (event) => {
     if (
@@ -3661,10 +3800,11 @@ function bindEvents() {
   });
   els.attachmentDrafts.addEventListener("click", (event) => {
     const remove = event.target.closest("[data-remove-attachment]");
-    if (!remove) return;
+    if (!remove || state.isSending) return;
     state.draftAttachments = state.draftAttachments.filter(
       (attachment) => attachment.local_id !== remove.dataset.removeAttachment
     );
+    persistChatDraft();
     renderAttachmentDrafts();
     updateComposerState();
   });
@@ -3687,24 +3827,23 @@ function bindEvents() {
 
   els.diarySearchForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    clearTimeout(state.search.timer);
-    const query = els.diarySearchInput.value.trim();
-    updateDiarySearchClear();
-    if (!query) {
-      clearDiarySearch();
-      return;
-    }
-    state.search.query = query;
-    state.search.results = [];
-    state.search.error = "";
-    state.search.loading = true;
-    const requestId = ++state.search.requestId;
-    renderSearchState();
-    performDiarySearch(query, requestId);
+    scheduleDiarySearch(0);
   });
-  els.diarySearchInput.addEventListener("input", scheduleDiarySearch);
+  els.diarySearchInput.addEventListener("input", (event) => {
+    if (!event.isComposing) scheduleDiarySearch();
+  });
+  els.diarySearchInput.addEventListener("compositionend", () => scheduleDiarySearch());
+  els.diarySearchStart.addEventListener("change", () => scheduleDiarySearch(0));
+  els.diarySearchEnd.addEventListener("change", () => scheduleDiarySearch(0));
+  els.diarySearchClearDates.addEventListener("click", () => {
+    els.diarySearchStart.value = "";
+    els.diarySearchEnd.value = "";
+    scheduleDiarySearch(0);
+    els.diarySearchStart.focus();
+  });
   els.diarySearchClear.addEventListener("click", () => {
-    clearDiarySearch();
+    els.diarySearchInput.value = "";
+    scheduleDiarySearch(0);
     els.diarySearchInput.focus();
   });
 
@@ -3717,13 +3856,14 @@ function bindEvents() {
     const entry = event.target.closest("[data-entry-id]");
     if (entry) {
       openDiaryDetail(entry.dataset.entryDate, Number(entry.dataset.entryId));
-    } else if (event.target.closest("[data-retry-search]") && state.search.query) {
-      performDiarySearch(state.search.query, ++state.search.requestId);
+    } else if (event.target.closest("[data-retry-search]")) {
+      scheduleDiarySearch(0);
+    } else if (event.target.closest("[data-more-search]") && !state.search.loading && state.search.nextOffset !== null) {
+      performDiarySearch(state.search.requestId, state.search.nextOffset);
     } else {
       const suggestion = event.target.closest("[data-search-suggestion]");
       if (suggestion) {
         els.diarySearchInput.value = suggestion.dataset.searchSuggestion || "";
-        updateDiarySearchClear();
         scheduleDiarySearch();
         els.diarySearchInput.focus();
       }
@@ -3822,8 +3962,10 @@ function bindEvents() {
     els.moodOptions.querySelectorAll("[data-mood]").forEach((item) => {
       item.classList.toggle("is-selected", item === button);
     });
+    persistEditorDraft();
   });
 
+  els.editorForm.addEventListener("input", persistEditorDraft);
   els.editorForm.addEventListener("submit", saveEditor);
   els.editorSaveTop.addEventListener("click", () => els.editorForm.requestSubmit());
 
@@ -3921,6 +4063,7 @@ async function init() {
       state.user = me.user;
       state.persona = normalisePersonaClient(me.persona);
       localStorage.setItem(USER_KEY, JSON.stringify(me.user));
+      restoreChatDraft();
       await loadServerTime();
       els.authScreen.hidden = true;
       els.appShell.hidden = false;

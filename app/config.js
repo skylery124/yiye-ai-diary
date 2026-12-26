@@ -10,7 +10,7 @@
 
   window.YIYE_CONFIG = {
     apiBase: (override || defaultApi).replace(/\/+$/, ""),
-    appVersion: "1.6.1",
+    appVersion: "1.6.2",
     buildChannel: local ? "local" : "production",
     showMemorySummary: true,
     showMemoryBook: true,
