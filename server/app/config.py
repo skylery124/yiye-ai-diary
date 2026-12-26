@@ -6,7 +6,7 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 SUPPORTED_ENVIRONMENTS = {"development", "test", "production"}
 
 
@@ -88,7 +88,7 @@ class Settings(BaseSettings):
         return bool(self.ai_api_key.strip())
 
     @property
-    def web_search_available(self) -> bool:
+    def deepseek_tools_available(self) -> bool:
         return self.ai_key_configured and self.ai_base_url.strip().rstrip("/") in {
             "https://api.deepseek.com",
             "https://api.deepseek.com/v1",

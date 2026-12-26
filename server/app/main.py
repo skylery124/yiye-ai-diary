@@ -96,13 +96,14 @@ from .services import (
     record_usage,
     user_to_dict,
 )
+from .speech import read_recording, transcribe_recording
 from .time_utils import (
     current_logical_date,
     local_now,
     next_rollover,
     parse_iso_date,
 )
-from .web_search import SearchResult, WebSearchError, search_web
+from .web_search import SearchResult, WebSearchError, asks_for_current_weather, search_web
 
 
 logging.basicConfig(
@@ -342,7 +343,8 @@ def get_chat(
         "date": logical_date,
         "is_today": logical_date == today.isoformat(),
         "boundary_hour": settings.day_boundary_hour,
-        "web_search_available": settings.web_search_available,
+        "web_search_available": settings.deepseek_tools_available,
+        "voice_input_available": settings.deepseek_tools_available,
         "messages": serialised_messages,
         "history_truncated": history_truncated,
         "previews_truncated": previews_truncated,
@@ -397,6 +399,21 @@ def chat_days(
     }
 
 
+@app.post("/v1/chat/transcribe")
+async def transcribe_chat(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    if not settings.deepseek_tools_available:
+        raise HTTPException(status_code=503, detail="当前服务暂未开通语音转写")
+    if quota_snapshot(db, user)["remaining_tokens"] <= 0:
+        raise HTTPException(status_code=402, detail="AI 额度已用完，请联系管理员调整额度")
+    audio = await read_recording(request)
+    text = await transcribe_recording(audio, api_key=settings.ai_api_key.strip())
+    return {"text": text}
+
+
 @app.post("/v1/chat")
 async def send_chat(
     payload: ChatIn,
@@ -440,11 +457,18 @@ async def send_chat(
             )
 
     web_results: list[SearchResult] | None = None
+    weather_at = None
     if payload.web_search:
-        if not settings.web_search_available:
+        if not settings.deepseek_tools_available:
             raise HTTPException(status_code=503, detail="服务端尚未配置联网搜索")
+        if asks_for_current_weather(payload.text):
+            weather_at = local_now()
         try:
-            web_results = await search_web(payload.text, api_key=settings.ai_api_key.strip())
+            web_results = await search_web(
+                payload.text,
+                api_key=settings.ai_api_key.strip(),
+                weather_date=weather_at.date() if weather_at else None,
+            )
         except WebSearchError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -519,6 +543,7 @@ async def send_chat(
             memory_context=memory_context,
             ai_config=ai_config,
             web_results=web_results,
+            weather_at=weather_at,
         )
     except AIServiceError as exc:
         record_usage(
@@ -543,7 +568,12 @@ async def send_chat(
         role="assistant",
         content=ai_result.text,
         web_sources=[
-            {"title": item.title, "url": item.url} for item in web_results or []
+            {
+                "title": item.title,
+                "url": item.url,
+                **({"published_at": item.published_at} if item.published_at else {}),
+            }
+            for item in web_results or []
         ],
     )
     db.add(assistant_message)

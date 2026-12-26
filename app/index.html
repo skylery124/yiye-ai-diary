@@ -10,7 +10,7 @@
     <meta name="theme-color" content="#21372b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>一页 · AI 日记</title>
-    <link rel="stylesheet" href="./styles.css?v=1.6.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.6.1" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true">
@@ -276,7 +276,10 @@
                 maxlength="2000"
               />
               <div class="composer-actions">
-                <button class="composer-utility" type="button" id="micButton" aria-label="语音输入">
+                <button class="composer-utility web-search-toggle" type="button" id="webSearchToggle" aria-label="联网搜索" title="联网搜索" aria-pressed="false">
+                  <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                </button>
+                <button class="composer-utility" type="button" id="micButton" aria-label="语音输入" title="语音输入" aria-pressed="false">
                   <svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg>
                 </button>
                 <button
@@ -293,13 +296,8 @@
                 </button>
               </div>
             </form>
-            <div class="composer-search">
-              <button class="web-search-toggle" type="button" id="webSearchToggle" aria-pressed="false">
-                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-                联网搜索
-              </button>
-              <span class="web-search-hint" id="webSearchHint" role="status" hidden>仅本条文字用于 DeepSeek 搜索</span>
-            </div>
+            <span class="composer-status" id="webSearchHint" role="status"></span>
+            <span class="composer-status" id="voiceHint" role="status"></span>
             <div class="composer-attachment-panel" id="attachmentPanel" hidden>
               <button class="attachment-option" type="button" id="albumButton">
                 <span class="attachment-option-icon">
@@ -807,7 +805,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=1.6.0"></script>
-    <script src="./app.js?v=1.6.0"></script>
+    <script src="./config.js?v=1.6.1"></script>
+    <script src="./app.js?v=1.6.1"></script>
   </body>
 </html>

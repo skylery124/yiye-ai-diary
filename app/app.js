@@ -134,6 +134,7 @@ const state = {
   },
   voiceRecognition: null,
   voiceListening: false,
+  recording: null,
   nativeVoicePlugin: null,
   nativeVoiceListeners: [],
   rolloverTimer: null,
@@ -169,6 +170,7 @@ const els = {
   chatForm: document.querySelector("#chatForm"),
   webSearchToggle: document.querySelector("#webSearchToggle"),
   webSearchHint: document.querySelector("#webSearchHint"),
+  voiceHint: document.querySelector("#voiceHint"),
   chatInput: document.querySelector("#chatInput"),
   composer: document.querySelector(".composer"),
   sendButton: document.querySelector("#sendButton"),
@@ -433,12 +435,14 @@ async function request(path, options = {}) {
     auth = true,
     timeout = 30000,
     headers = {},
+    signal,
   } = options;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
   const requestHeaders = { ...headers };
-  if (body !== undefined && !(body instanceof FormData)) {
+  if (body instanceof Blob) {
+    requestHeaders["Content-Type"] = body.type;
+  } else if (body !== undefined && !(body instanceof FormData)) {
     requestHeaders["Content-Type"] = "application/json";
   }
   if (auth && state.token) {
@@ -446,6 +450,10 @@ async function request(path, options = {}) {
   }
 
   let response;
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, timeout);
   try {
     response = await fetch(`${API_BASE}${path}`, {
       method,
@@ -460,6 +468,7 @@ async function request(path, options = {}) {
     throw new ApiError("连接不到一页服务，请检查网络");
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
 
   const data = await response.json().catch(() => ({}));
@@ -502,6 +511,7 @@ function hideBootScreen() {
 function forceSignOut(message) {
   if (state.signingOut) return;
   state.signingOut = true;
+  cancelCloudVoice();
   clearAuth();
   clearTimeout(state.rolloverTimer);
   closeDiaryDetail(true);
@@ -628,6 +638,7 @@ async function checkDayChange(force = false) {
 async function switchPage(page, options = {}) {
   if (state.detail.open) closeDiaryDetail(true);
   if (page !== "chat") {
+    cancelCloudVoice();
     els.chatInput.blur();
     setKeyboardMode(false);
   }
@@ -661,7 +672,8 @@ async function switchPage(page, options = {}) {
 
 function setWebSearch(enabled) {
   els.webSearchToggle.setAttribute("aria-pressed", String(enabled));
-  els.webSearchHint.hidden = !enabled;
+  els.webSearchToggle.title = enabled ? "联网搜索已开启，仅用于本条" : "联网搜索";
+  els.webSearchHint.textContent = enabled ? "已开启，仅本条文字用于 DeepSeek 搜索" : "";
 }
 
 function updateComposerState() {
@@ -671,8 +683,21 @@ function updateComposerState() {
   els.composer.classList.toggle("has-text", hasText);
   els.composer.classList.toggle("has-content", hasContent);
   els.webSearchToggle.disabled = state.isSending;
+  const phase = state.recording?.phase;
+  const listening = state.voiceListening || phase === "recording";
+  const voiceLabel =
+    phase === "starting" ? "正在打开麦克风" :
+    phase === "transcribing" ? "正在转写语音" :
+    listening ? "停止录音" : "语音输入";
+  els.micButton.disabled = state.isSending || phase === "starting" || phase === "transcribing";
+  els.micButton.classList.toggle("is-listening", listening);
+  els.micButton.classList.toggle("is-transcribing", phase === "transcribing");
+  els.micButton.setAttribute("aria-pressed", String(listening));
+  els.micButton.setAttribute("aria-label", voiceLabel);
+  els.micButton.title = voiceLabel;
+  els.voiceHint.textContent = phase ? voiceLabel : "";
   els.sendButton.disabled =
-    state.isSending || state.attachmentsPreparing || !hasContent;
+    state.isSending || state.attachmentsPreparing || !!phase || !hasContent;
 }
 
 function formatFileSize(bytes) {
@@ -801,7 +826,9 @@ function webSourcesHtml(sources) {
   if (!Array.isArray(sources) || !sources.length) return "";
   const links = sources.map((source, index) => {
     if (!/^https?:\/\//.test(source?.url || "")) return "";
-    return `<li><a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">[${index + 1}] ${escapeHtml(source.title)}</a></li>`;
+    const published = String(source.published_at || "").slice(0, 10);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(published) ? ` · ${published}` : "";
+    return `<li><a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">[${index + 1}] ${escapeHtml(source.title)}</a>${date}</li>`;
   }).join("");
   return links ? `<details class="web-sources"><summary>搜索来源</summary><ul>${links}</ul></details>` : "";
 }
@@ -872,6 +899,7 @@ async function loadChat(options = {}) {
       messages: data.messages || [],
       diary: data.diary || null,
       webSearchAvailable: data.web_search_available === true,
+      voiceInputAvailable: data.voice_input_available === true,
     };
     if (!state.chat.webSearchAvailable) setWebSearch(false);
     if (state.time) {
@@ -1075,7 +1103,7 @@ async function sendChat(event) {
     preview_data: attachment.preview_data || null,
     text_excerpt: attachment.text_excerpt || null,
   }));
-  if ((!text && !pendingAttachments.length) || state.isSending || state.attachmentsPreparing) {
+  if ((!text && !pendingAttachments.length) || state.isSending || state.attachmentsPreparing || state.recording) {
     return;
   }
   const webSearch = els.webSearchToggle.getAttribute("aria-pressed") === "true";
@@ -3184,6 +3212,140 @@ async function savePersona(event) {
 
 /* Voice */
 
+const VOICE_SAMPLE_RATE = 16000;
+const VOICE_MAX_SECONDS = 60;
+
+function buildVoiceWav(chunks) {
+  const dataLength = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+  const header = new DataView(new ArrayBuffer(44));
+  const writeTag = (offset, tag) => {
+    for (let index = 0; index < tag.length; index++) {
+      header.setUint8(offset + index, tag.charCodeAt(index));
+    }
+  };
+  writeTag(0, "RIFF");
+  header.setUint32(4, 36 + dataLength, true);
+  writeTag(8, "WAVE");
+  writeTag(12, "fmt ");
+  header.setUint32(16, 16, true);
+  header.setUint16(20, 1, true);
+  header.setUint16(22, 1, true);
+  header.setUint32(24, VOICE_SAMPLE_RATE, true);
+  header.setUint32(28, VOICE_SAMPLE_RATE * 2, true);
+  header.setUint16(32, 2, true);
+  header.setUint16(34, 16, true);
+  writeTag(36, "data");
+  header.setUint32(40, dataLength, true);
+  return new Blob([header.buffer, ...chunks], { type: "audio/wav" });
+}
+
+function releaseCloudMic(recording) {
+  clearTimeout(recording.timer);
+  clearTimeout(recording.flushTimer);
+  recording.stream?.getTracks().forEach((track) => track.stop());
+  recording.node?.port.close();
+  if (recording.context && recording.context.state !== "closed") {
+    recording.context.close().catch(() => {});
+  }
+}
+
+function cancelCloudVoice() {
+  const recording = state.recording;
+  if (!recording) return;
+  state.recording = null;
+  releaseCloudMic(recording);
+  recording.resolveFlush?.();
+  recording.controller.abort();
+  updateComposerState();
+}
+
+async function startCloudVoice() {
+  const recording = { phase: "starting", chunks: [], controller: new AbortController() };
+  state.recording = recording;
+  updateComposerState();
+  try {
+    const context = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
+    recording.context = context;
+    // Resume in the click handler before waiting on microphone permission.
+    await Promise.all([
+      context.resume(),
+      navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }).then((stream) => {
+        if (state.recording === recording) recording.stream = stream;
+        else stream.getTracks().forEach((track) => track.stop());
+      }),
+    ]);
+    if (state.recording !== recording) return;
+    await context.audioWorklet.addModule("./voice-recorder.js?v=1.6.1");
+    if (state.recording !== recording) return;
+
+    const node = new AudioWorkletNode(context, "voice-recorder", {
+      processorOptions: { maxSamples: VOICE_SAMPLE_RATE * VOICE_MAX_SECONDS },
+    });
+    recording.node = node;
+    node.port.onmessage = ({ data }) => {
+      if (state.recording !== recording) return;
+      if (data instanceof ArrayBuffer) recording.chunks.push(data);
+      if (data === "finished") {
+        recording.finished = true;
+        recording.resolveFlush?.();
+        if (recording.phase === "recording") finishCloudVoice(recording);
+      }
+    };
+    context.createMediaStreamSource(recording.stream).connect(node);
+    // The worklet writes no output, so the microphone is never played back.
+    node.connect(context.destination);
+    recording.phase = "recording";
+    recording.timer = setTimeout(() => finishCloudVoice(recording), VOICE_MAX_SECONDS * 1000);
+    updateComposerState();
+  } catch (error) {
+    if (state.recording !== recording) return;
+    cancelCloudVoice();
+    showToast(error.name === "NotAllowedError" ? "请先允许一页使用麦克风" : "无法开始录音，请检查麦克风");
+  }
+}
+
+async function finishCloudVoice(recording) {
+  if (state.recording !== recording || recording.phase !== "recording") return;
+  recording.phase = "transcribing";
+  updateComposerState();
+  try {
+    if (!recording.finished) {
+      await new Promise((resolve) => {
+        recording.resolveFlush = resolve;
+        recording.flushTimer = setTimeout(resolve, 600);
+        recording.node.port.postMessage("finish");
+      });
+    }
+    if (state.recording !== recording) return;
+    releaseCloudMic(recording);
+    if (!recording.chunks.length) {
+      showToast("没有录到语音，请重试");
+      return;
+    }
+    showToast("正在转写语音…");
+    const data = await request("/chat/transcribe", {
+      method: "POST",
+      body: buildVoiceWav(recording.chunks),
+      timeout: 45000,
+      signal: recording.controller.signal,
+    });
+    if (state.recording !== recording) return;
+    const text = String(data.text || "").trim();
+    if (!text) {
+      showToast("没有识别到文字，请重试");
+      return;
+    }
+    const draft = els.chatInput.value;
+    const combined = draft && !/\s$/.test(draft) ? `${draft} ${text}` : draft + text;
+    els.chatInput.value = combined.slice(0, els.chatInput.maxLength);
+    if (combined.length > els.chatInput.maxLength) showToast("输入框已达到字数上限");
+  } catch (error) {
+    if (state.recording === recording) showToast(error.message || "语音转写失败，请重试");
+  } finally {
+    if (state.recording === recording) cancelCloudVoice();
+  }
+}
+
 function nativeSpeechPlugin() {
   if (!window.Capacitor?.isNativePlatform?.()) return null;
   return window.Capacitor.Plugins?.SpeechRecognition || null;
@@ -3191,7 +3353,6 @@ function nativeSpeechPlugin() {
 
 function setVoiceListening(listening) {
   state.voiceListening = listening;
-  els.micButton.classList.toggle("is-listening", listening);
   updateComposerState();
 }
 
@@ -3309,6 +3470,16 @@ function setupVoiceRecognition() {
 
 async function toggleVoiceInput() {
   toggleAttachmentPanel(false);
+  if (state.recording?.phase === "recording") {
+    finishCloudVoice(state.recording);
+    return;
+  }
+  if (state.recording || state.isSending) return;
+  if (state.chat.voiceInputAvailable && !state.voiceListening &&
+      navigator.mediaDevices?.getUserMedia && window.AudioContext && window.AudioWorkletNode) {
+    await startCloudVoice();
+    return;
+  }
   const plugin = nativeSpeechPlugin();
   if (plugin) {
     await toggleNativeVoice(plugin);
@@ -3451,6 +3622,9 @@ function bindEvents() {
     setTimeout(syncKeyboardModeFromViewport, 160);
   });
   els.chatForm.addEventListener("submit", sendChat);
+  els.webSearchToggle.addEventListener("pointerdown", (event) => {
+    if (document.activeElement === els.chatInput) event.preventDefault();
+  });
   els.webSearchToggle.addEventListener("click", () => {
     if (!state.chat.webSearchAvailable) {
       showToast("当前服务暂未开通联网搜索");
@@ -3716,6 +3890,7 @@ function bindEvents() {
   window.visualViewport?.addEventListener("resize", syncKeyboardLayout);
 
   document.addEventListener("visibilitychange", () => {
+    if (document.hidden) cancelCloudVoice();
     if (!document.hidden && state.token) {
       syncKeyboardLayout();
       checkDayChange(false);

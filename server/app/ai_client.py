@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -19,6 +20,7 @@ from .persona_cards import (
     PERSONA_NOTE_MAX_CHARS,
     PERSONA_PROFILES,
 )
+from .time_utils import local_now
 from .web_search import SearchResult
 
 
@@ -433,8 +435,15 @@ async def converse(
     memory_context: str = "",
     ai_config: AIConfig | None = None,
     web_results: list[SearchResult] | None = None,
+    weather_at: datetime | None = None,
 ) -> AIResult:
     system = build_chat_system_prompt(nickname, persona, memory_context)
+    chat_at = weather_at or local_now()
+    system += (
+        f"\n\n【当前日期和时间】{chat_at.isoformat(timespec='minutes')}（{settings.timezone}）。"
+        "回答今天的日期、星期或当前时间时，以这个时钟为准。"
+        "用户指定其他时区时按其时区换算。"
+    )
     rhythm_instruction = question_rhythm_instruction(messages)
     if rhythm_instruction:
         system = f"{system}\n\n{rhythm_instruction}"
@@ -446,6 +455,17 @@ async def converse(
             "仅对摘录支持的结论标记对应的来源编号，如 [1]。"
             "资料不足或为空时明确说明，禁止编造来源或声称已核实。"
         )
+    if weather_at is not None:
+        observed_since = weather_at - timedelta(hours=3)
+        system += (
+            "\n\n【实时天气】"
+            "对话没有提供查询地点时，请先询问城市，禁止猜测。"
+            "只使用明确对应所问地点和当天的数据。"
+            f"仅把 {observed_since.isoformat(timespec='minutes')} 至查询时间之间的实况称为当前天气，"
+            "并写明来源标注的观测或实况更新时间。禁止猜测观测时刻或用预报值推算实况。"
+            "只有可靠预报时，注明「当天预报」并说明未查到近期实况。"
+            "未找到当天同城资料时，直接说明无法确认。优先回答所问时段。"
+        )
     payload_messages = [{"role": "system", "content": system}]
     for item in messages[-18:]:
         role = item.get("role")
@@ -455,7 +475,12 @@ async def converse(
 
     if web_results is not None:
         excerpts = [
-            {"id": index, "title": item.title, "excerpt": item.snippet}
+            {
+                "id": index,
+                "title": item.title,
+                "excerpt": item.snippet,
+                **({"published_at": item.published_at} if item.published_at else {}),
+            }
             for index, item in enumerate(web_results, start=1)
         ]
         payload_messages[-1]["content"] += (

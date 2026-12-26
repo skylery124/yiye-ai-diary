@@ -1193,6 +1193,13 @@ svg {
   animation: listen-pulse 1.4s ease-out infinite;
 }
 
+.composer-utility.is-transcribing {
+  color: var(--clay);
+  background: var(--paper-deep);
+  opacity: 1;
+  animation: listen-pulse 1.4s ease-out infinite;
+}
+
 @keyframes listen-pulse {
   0% {
     box-shadow: 0 0 0 0 rgba(201, 113, 82, 0.3);
@@ -1241,7 +1248,7 @@ svg {
   stroke-width: 2;
 }
 
-.composer.has-content .composer-utility {
+.composer.has-content .composer-plus {
   display: none;
 }
 
@@ -1249,43 +1256,24 @@ svg {
   display: grid;
 }
 
-.composer-search {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin-top: 5px;
-}
-
-.web-search-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 36px;
-  padding: 4px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 18px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 11px;
-}
-
-.web-search-toggle .icon {
-  width: 14px;
-  height: 14px;
-}
-
 .web-search-toggle[aria-pressed="true"] {
-  border-color: #486253;
   background: #486253;
   color: #fffaf3;
 }
 
-.web-search-toggle:disabled {
+.composer-utility:disabled {
   opacity: 0.55;
 }
 
-.web-search-hint,
+.composer-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .web-sources {
   color: var(--ink);
   font-size: 11px;

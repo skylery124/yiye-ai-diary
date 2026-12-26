@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import unittest
+import wave
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -24,7 +26,7 @@ from app.services import (
     message_to_dict,
     prune_expired_attachment_previews,
 )
-from app.time_utils import current_logical_date
+from app.time_utils import current_logical_date, local_now
 
 
 TINY_JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"yiye-test-preview"
@@ -141,6 +143,80 @@ class ChatAttachmentApiTests(unittest.TestCase):
         history = self.client.get("/v1/chat", headers=self.headers)
         self.assertEqual(history.json()["messages"], [])
 
+    def test_current_weather_filters_out_older_and_undated_results(self) -> None:
+        today = local_now().date()
+        yesterday = today - timedelta(days=1)
+
+        def provider(request: httpx.Request) -> httpx.Response:
+            query = json.loads(request.content)["query"]
+            if query.startswith("昨天"):
+                self.assertEqual(query, "昨天上海天气怎么样")
+            else:
+                self.assertIn(today.isoformat(), query)
+                self.assertIn(f"after:{yesterday}", query)
+            return httpx.Response(200, json={"results": [
+                {"title": "当天", "url": "https://example.org/today", "summary": "当天预报",
+                 "date": f"{today}T12:00:00+08:00"},
+                {"title": "旧闻", "url": "https://example.org/old", "summary": "旧预报",
+                 "date": f"{yesterday}T12:00:00+08:00"},
+                {"title": "无日期", "url": "https://example.org/undated", "summary": "未标日期"},
+            ]})
+
+        current_client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+        historical_client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+        with (
+            patch("app.main.settings.ai_api_key", "mock-search-key"),
+            patch("app.main.settings.ai_base_url", "https://api.deepseek.com/v1"),
+            patch(
+                "app.web_search.httpx.AsyncClient",
+                side_effect=[current_client, historical_client],
+            ),
+        ):
+            current = self._post_chat({"text": "现在上海天气怎么样", "web_search": True})
+            self.assertEqual(current.status_code, 200, current.text)
+            self.assertEqual(self.mock_converse.await_args.kwargs["weather_at"].date(), today)
+            self.assertEqual(
+                [source["title"] for source in current.json()["assistant_message"]["web_sources"]],
+                ["当天"],
+            )
+            historical = self._post_chat({"text": "昨天上海天气怎么样", "web_search": True})
+            self.assertEqual(historical.status_code, 200, historical.text)
+            self.assertIsNone(self.mock_converse.await_args.kwargs["weather_at"])
+            self.assertEqual(len(historical.json()["assistant_message"]["web_sources"]), 3)
+
+    def test_transcribing_valid_audio_does_not_send_a_chat_message(self) -> None:
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(b"\0\0" * 320)
+
+        def provider(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(str(request.url), "https://api.deepseek.com/v1/tools/asr")
+            self.assertEqual(request.headers["authorization"], "Bearer mock-voice-key")
+            self.assertIn(b'name="file"; filename="voice.wav"', request.content)
+            self.assertIn(audio.getvalue(), request.content)
+            return httpx.Response(200, json={"text": "准备好了。"})
+
+        headers = {**self.headers, "Content-Type": "audio/wav"}
+        transport = httpx.MockTransport(provider)
+        with (
+            patch("app.main.settings.ai_api_key", "mock-voice-key"),
+            patch("app.main.settings.ai_base_url", "https://api.deepseek.com/v1"),
+            patch("app.speech.httpx.AsyncClient", return_value=httpx.AsyncClient(transport=transport))
+            as upstream,
+        ):
+            self.assertEqual(self.client.post("/v1/chat/transcribe").status_code, 401)
+            invalid = self.client.post("/v1/chat/transcribe", content=b"invalid", headers=headers)
+            self.assertEqual(invalid.status_code, 400)
+            upstream.assert_not_called()
+            response = self.client.post(
+                "/v1/chat/transcribe", content=audio.getvalue(), headers=headers
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"text": "准备好了。"})
+        upstream.assert_called_once()
+        self.mock_converse.assert_not_awaited()
+        self.assertEqual(self.client.get("/v1/chat", headers=self.headers).json()["messages"], [])
     def test_attachment_only_message_is_saved_and_returns_safe_metadata(self) -> None:
         response = self._post_chat(
             {

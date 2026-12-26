@@ -1,6 +1,8 @@
 import asyncio
 import unittest
+from datetime import datetime
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 from app.ai_client import (
     AIResult,
@@ -13,6 +15,17 @@ from app.web_search import SearchResult
 
 
 class ChatBehaviorTests(unittest.TestCase):
+    def test_calendar_time_is_available_without_web_search_before_diary_rollover(self) -> None:
+        timestamp = datetime(2026, 12, 26, 1, 20, tzinfo=ZoneInfo("Asia/Shanghai"))
+        with (
+            patch("app.ai_client.local_now", return_value=timestamp),
+            patch("app.ai_client.complete", AsyncMock(return_value=AIResult("2026-12-26", "test", {}))) as mocked,
+        ):
+            asyncio.run(converse("小树", [{"role": "user", "content": "今天几号？"}]))
+        system = mocked.await_args.args[0][0]["content"]
+        self.assertIn("2026-12-26T01:20+08:00", system)
+        self.assertNotIn("【本轮联网搜索】", system)
+
     def test_prompt_blocks_fake_actions_and_question_loops(self) -> None:
         prompt = build_chat_system_prompt(
             "小树",
