@@ -347,6 +347,7 @@ def message_to_dict(
         "content": message.content,
         "date": message.logical_date,
         "created_at": iso_utc(message.created_at),
+        "web_sources": message.web_sources or [],
         "attachments": (
             [
                 {

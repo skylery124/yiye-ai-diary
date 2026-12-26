@@ -90,6 +90,7 @@ const state = {
   draftAttachments: [],
   attachmentsPreparing: false,
   isSending: false,
+  isSearchingWeb: false,
   isGenerating: false,
   calendar: {
     year: null,
@@ -166,6 +167,8 @@ const els = {
   chatFeed: document.querySelector("#chatFeed"),
   chatEyebrow: document.querySelector("#chatEyebrow"),
   chatForm: document.querySelector("#chatForm"),
+  webSearchToggle: document.querySelector("#webSearchToggle"),
+  webSearchHint: document.querySelector("#webSearchHint"),
   chatInput: document.querySelector("#chatInput"),
   composer: document.querySelector(".composer"),
   sendButton: document.querySelector("#sendButton"),
@@ -512,6 +515,7 @@ function forceSignOut(message) {
   els.chatFeed.innerHTML = "";
   state.time = null;
   state.chat = { date: null, messages: [], diary: null };
+  setWebSearch(false);
   state.calendar = { year: null, month: null, events: new Map() };
   state.diaryStats = null;
   state.diaryStatsLoading = false;
@@ -655,12 +659,18 @@ async function switchPage(page, options = {}) {
 
 /* Chat */
 
+function setWebSearch(enabled) {
+  els.webSearchToggle.setAttribute("aria-pressed", String(enabled));
+  els.webSearchHint.hidden = !enabled;
+}
+
 function updateComposerState() {
   const hasText = els.chatInput.value.trim().length > 0;
   const hasAttachments = state.draftAttachments.length > 0;
   const hasContent = hasText || hasAttachments;
   els.composer.classList.toggle("has-text", hasText);
   els.composer.classList.toggle("has-content", hasContent);
+  els.webSearchToggle.disabled = state.isSending;
   els.sendButton.disabled =
     state.isSending || state.attachmentsPreparing || !hasContent;
 }
@@ -770,6 +780,7 @@ function messageRowHtml(message) {
         </span>
         <div class="message-stack">
           <div class="message-bubbles">${bubbles}</div>
+          ${webSourcesHtml(message.web_sources)}
           ${time ? `<span class="message-time">${time}</span>` : ""}
         </div>
       </div>
@@ -786,6 +797,15 @@ function messageRowHtml(message) {
   `;
 }
 
+function webSourcesHtml(sources) {
+  if (!Array.isArray(sources) || !sources.length) return "";
+  const links = sources.map((source, index) => {
+    if (!/^https?:\/\//.test(source?.url || "")) return "";
+    return `<li><a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">[${index + 1}] ${escapeHtml(source.title)}</a></li>`;
+  }).join("");
+  return links ? `<details class="web-sources"><summary>搜索来源</summary><ul>${links}</ul></details>` : "";
+}
+
 function typingRowHtml() {
   return `
     <div class="message-row assistant">
@@ -796,6 +816,7 @@ function typingRowHtml() {
         <div class="bubble bubble-ai typing-bubble" aria-label="${escapeHtml(personaName())}正在整理">
           <i></i><i></i><i></i>
         </div>
+        ${state.isSearchingWeb ? '<span class="message-time" role="status">正在联网查询并生成回复…</span>' : ""}
       </div>
     </div>
   `;
@@ -850,7 +871,9 @@ async function loadChat(options = {}) {
       date: data.date,
       messages: data.messages || [],
       diary: data.diary || null,
+      webSearchAvailable: data.web_search_available === true,
     };
+    if (!state.chat.webSearchAvailable) setWebSearch(false);
     if (state.time) {
       state.time.logical_date = data.date;
     }
@@ -1055,8 +1078,15 @@ async function sendChat(event) {
   if ((!text && !pendingAttachments.length) || state.isSending || state.attachmentsPreparing) {
     return;
   }
+  const webSearch = els.webSearchToggle.getAttribute("aria-pressed") === "true";
+  if (webSearch && !text) {
+    showToast("联网搜索需要输入文字");
+    return;
+  }
 
   state.isSending = true;
+  state.isSearchingWeb = webSearch;
+  setWebSearch(false);
   els.chatInput.value = "";
   state.draftAttachments = [];
   renderAttachmentDrafts();
@@ -1079,6 +1109,7 @@ async function sendChat(event) {
       body: JSON.stringify({
         text,
         attachments: pendingAttachments,
+        web_search: webSearch,
       }),
       timeout: 120000,
     });
@@ -1099,6 +1130,9 @@ async function sendChat(event) {
   } catch (error) {
     if (error.status !== 401) {
       showToast(error.message);
+      if (webSearch && error.status === 503 && !els.chatInput.value) {
+        els.chatInput.value = text;
+      }
       if (!state.draftAttachments.length) {
         state.draftAttachments = pendingAttachments.map((attachment) => ({
           ...attachment,
@@ -1110,6 +1144,7 @@ async function sendChat(event) {
     }
   } finally {
     state.isSending = false;
+    state.isSearchingWeb = false;
     updateComposerState();
     renderChat();
   }
@@ -2540,7 +2575,7 @@ function renderProfile() {
       <span>退出登录</span>
       <svg class="icon" aria-hidden="true"><use href="#i-logout"></use></svg>
     </button>
-    <p class="profile-footnote">一页 · AI DIARY v${escapeHtml(CONFIG.appVersion || "1.5.0")}</p>
+    <p class="profile-footnote">一页 · AI DIARY v${escapeHtml(CONFIG.appVersion || "1.6.0")}</p>
   `;
   refreshAndroidUpdateButton();
 
@@ -3416,6 +3451,13 @@ function bindEvents() {
     setTimeout(syncKeyboardModeFromViewport, 160);
   });
   els.chatForm.addEventListener("submit", sendChat);
+  els.webSearchToggle.addEventListener("click", () => {
+    if (!state.chat.webSearchAvailable) {
+      showToast("当前服务暂未开通联网搜索");
+      return;
+    }
+    setWebSearch(els.webSearchToggle.getAttribute("aria-pressed") !== "true");
+  });
   document.addEventListener("pointerdown", (event) => {
     if (
       !els.attachmentPanel.hidden &&

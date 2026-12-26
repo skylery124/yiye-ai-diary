@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
@@ -85,6 +86,60 @@ class ChatAttachmentApiTests(unittest.TestCase):
 
     def _post_chat(self, payload: dict):
         return self.client.post("/v1/chat", json=payload, headers=self.headers)
+
+    def test_search_requires_opt_in_and_persists_only_public_sources(self) -> None:
+        search_requests = []
+
+        def provider(request: httpx.Request) -> httpx.Response:
+            search_requests.append(request)
+            return httpx.Response(200, json={"results": [
+                {"title": "资料", "url": "https://example.org/", "summary": "参考摘录"},
+                {"title": "无效", "url": "javascript:alert(1)", "snippet": "无效"},
+            ]})
+
+        with (
+            patch("app.main.settings.ai_api_key", "mock-search-key"),
+            patch("app.main.settings.ai_base_url", "https://api.deepseek.com/v1"),
+            patch(
+                "app.web_search.httpx.AsyncClient",
+                return_value=httpx.AsyncClient(transport=httpx.MockTransport(provider)),
+            ),
+        ):
+            ordinary = self._post_chat({"text": "这是一条私人聊天"})
+            self.assertEqual(ordinary.status_code, 200, ordinary.text)
+            self.assertEqual(search_requests, [])
+            response = self._post_chat({
+                "text": "今天有什么公开活动",
+                "web_search": True,
+                "attachments": [{
+                    "kind": "file",
+                    "name": "notes.txt",
+                    "mime_type": "text/plain",
+                    "size_bytes": 42,
+                    "text_excerpt": "私人文件内容",
+                }],
+            })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(search_requests), 1)
+        request = search_requests[0]
+        self.assertEqual(str(request.url), "https://api.deepseek.com/v1/tools/search")
+        self.assertEqual(request.headers["authorization"], "Bearer mock-search-key")
+        self.assertEqual(json.loads(request.content)["query"], "今天有什么公开活动")
+        results = self.mock_converse.await_args.kwargs["web_results"]
+        self.assertEqual([item.snippet for item in results], ["参考摘录"])
+        sources = [{"title": "资料", "url": "https://example.org/"}]
+        self.assertEqual(response.json()["assistant_message"]["web_sources"], sources)
+        history = self.client.get("/v1/chat", headers=self.headers)
+        self.assertEqual(history.json()["messages"][-1]["web_sources"], sources)
+
+    def test_unavailable_search_leaves_chat_unchanged(self) -> None:
+        with patch("app.main.settings.ai_base_url", "https://custom.example.com/v1"):
+            response = self._post_chat({"text": "查天气", "web_search": True})
+        self.assertEqual(response.status_code, 503, response.text)
+        self.mock_converse.assert_not_awaited()
+        history = self.client.get("/v1/chat", headers=self.headers)
+        self.assertEqual(history.json()["messages"], [])
 
     def test_attachment_only_message_is_saved_and_returns_safe_metadata(self) -> None:
         response = self._post_chat(
@@ -536,6 +591,7 @@ class ChatMessageMigrationTests(unittest.TestCase):
             self.assertIsNotNone(legacy)
             self.assertEqual(legacy.content, "旧消息")
             self.assertEqual(legacy.attachments_json, "[]")
+            self.assertEqual(legacy.web_sources, [])
 
 
 class DiaryAttachmentMaterialTests(unittest.TestCase):

@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
 )
@@ -86,6 +87,9 @@ class ChatMessage(Base):
         nullable=False,
         default="[]",
         server_default="[]",
+    )
+    web_sources: Mapped[list[dict[str, str]]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 

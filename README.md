@@ -2,7 +2,7 @@
 
 一款以对话为入口的 AI 日记 Android 应用。用户与 AI 聊天，系统按逻辑日沉淀对话，并可将当天内容整理成日记；也支持手写、修改和删除日记。
 
-App 已发布版本：`1.5.0`；后端：`1.6.1`；运营后台：`1.3.0`。发布记录见 GitHub Releases。
+App 版本为 `1.6.0`，后端版本为 `1.7.0`，运营后台版本为 `1.3.0`。发布记录见 GitHub Releases。
 
 - App API：`https://47.118.55.141/ai-diary/api/v1`
 - 运营后台：`https://47.118.55.141/ai-diary/admin/`
@@ -144,6 +144,7 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 - `JWT_SECRET`：至少 32 字节的随机值。
 - `ADMIN_USERNAME`、`ADMIN_PASSWORD`：后台管理员凭据。
 - `AI_API_KEY`：平台默认 DeepSeek API Key。用户也可以在 App 内配置自己的 Key 覆盖它。
+- 「联网搜索」复用后端配置的官方 DeepSeek `AI_API_KEY`，通过 [DeepSeek 网页搜索 API](https://api-docs.deepseek.com/zh-cn/guides/search/) 发起搜索。选项默认关闭，开启后仅对下一条文字消息生效。搜索接口接收该条消息的前 400 个字符，回复下方可展开搜索来源。
 - `AI_BASE_URL`、`AI_CHAT_MODEL`、`AI_SUMMARY_MODEL`：模型配置。
 - `MEMORY_ENABLED`：设为 `false` 时服务端不再读写或注入长期记忆；默认 `true`。
 - `ALLOWED_ORIGINS`：本地调试来源和正式 App 来源。

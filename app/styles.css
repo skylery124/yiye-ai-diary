@@ -1249,6 +1249,68 @@ svg {
   display: grid;
 }
 
+.composer-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 5px;
+}
+
+.web-search-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.web-search-toggle .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.web-search-toggle[aria-pressed="true"] {
+  border-color: #486253;
+  background: #486253;
+  color: #fffaf3;
+}
+
+.web-search-toggle:disabled {
+  opacity: 0.55;
+}
+
+.web-search-hint,
+.web-sources {
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.web-sources summary {
+  cursor: pointer;
+}
+
+.web-sources ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.web-sources li {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.web-sources a {
+  color: #486253;
+  text-decoration: underline;
+}
+
 .composer-note {
   display: flex;
   align-items: center;

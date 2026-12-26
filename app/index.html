@@ -10,7 +10,7 @@
     <meta name="theme-color" content="#21372b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>一页 · AI 日记</title>
-    <link rel="stylesheet" href="./styles.css?v=1.5.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.6.0" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true">
@@ -293,6 +293,13 @@
                 </button>
               </div>
             </form>
+            <div class="composer-search">
+              <button class="web-search-toggle" type="button" id="webSearchToggle" aria-pressed="false">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                联网搜索
+              </button>
+              <span class="web-search-hint" id="webSearchHint" role="status" hidden>仅本条文字用于 DeepSeek 搜索</span>
+            </div>
             <div class="composer-attachment-panel" id="attachmentPanel" hidden>
               <button class="attachment-option" type="button" id="albumButton">
                 <span class="attachment-option-icon">
@@ -311,7 +318,7 @@
             </div>
             <input id="albumInput" type="file" accept="image/*" multiple hidden />
             <input id="fileInput" type="file" multiple hidden />
-            <p class="composer-note"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>对话只用于生成你的私人日记</p>
+            <p class="composer-note"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>聊天记录保存在你的账号中</p>
           </div>
         </section>
 
@@ -800,7 +807,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=1.5.0"></script>
-    <script src="./app.js?v=1.5.0"></script>
+    <script src="./config.js?v=1.6.0"></script>
+    <script src="./app.js?v=1.6.0"></script>
   </body>
 </html>

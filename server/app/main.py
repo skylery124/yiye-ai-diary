@@ -102,6 +102,7 @@ from .time_utils import (
     next_rollover,
     parse_iso_date,
 )
+from .web_search import SearchResult, WebSearchError, search_web
 
 
 logging.basicConfig(
@@ -341,6 +342,7 @@ def get_chat(
         "date": logical_date,
         "is_today": logical_date == today.isoformat(),
         "boundary_hour": settings.day_boundary_hour,
+        "web_search_available": settings.web_search_available,
         "messages": serialised_messages,
         "history_truncated": history_truncated,
         "previews_truncated": previews_truncated,
@@ -437,6 +439,15 @@ async def send_chat(
                 detail="附件空间已满，请先清理旧对话后再试",
             )
 
+    web_results: list[SearchResult] | None = None
+    if payload.web_search:
+        if not settings.web_search_available:
+            raise HTTPException(status_code=503, detail="服务端尚未配置联网搜索")
+        try:
+            web_results = await search_web(payload.text, api_key=settings.ai_api_key.strip())
+        except WebSearchError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     user_message = ChatMessage(
         user_id=user.id,
         logical_date=today,
@@ -507,6 +518,7 @@ async def send_chat(
             persona=persona,
             memory_context=memory_context,
             ai_config=ai_config,
+            web_results=web_results,
         )
     except AIServiceError as exc:
         record_usage(
@@ -530,6 +542,9 @@ async def send_chat(
         logical_date=today,
         role="assistant",
         content=ai_result.text,
+        web_sources=[
+            {"title": item.title, "url": item.url} for item in web_results or []
+        ],
     )
     db.add(assistant_message)
     db.commit()

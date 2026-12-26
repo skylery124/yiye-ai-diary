@@ -81,6 +81,7 @@ def run_schema_migrations() -> None:
         },
         "chat_messages": {
             "attachments_json": "TEXT NOT NULL DEFAULT '[]'",
+            "web_sources": "JSON NOT NULL DEFAULT '[]'",
         },
         "diary_entries": {
             "memo": "TEXT NOT NULL DEFAULT ''",

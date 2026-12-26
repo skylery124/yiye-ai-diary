@@ -180,6 +180,7 @@ class ChatIn(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     text: str = ""
+    web_search: bool = Field(default=False, strict=True)
     attachments: list[AttachmentIn] = Field(default_factory=list)
 
     @field_validator("text")
@@ -203,6 +204,8 @@ class ChatIn(BaseModel):
 
     @model_validator(mode="after")
     def validate_has_content(self) -> ChatIn:
+        if self.web_search and not self.text:
+            raise ValueError("联网搜索需要输入文字")
         if not self.text.strip() and not self.attachments:
             raise ValueError("消息不能为空，请输入文字或添加附件")
         return self

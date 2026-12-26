@@ -9,6 +9,7 @@ from app.ai_client import (
     question_rhythm_instruction,
 )
 from app.services import normalise_persona
+from app.web_search import SearchResult
 
 
 class ChatBehaviorTests(unittest.TestCase):
@@ -94,6 +95,21 @@ class ChatBehaviorTests(unittest.TestCase):
         system_prompt = mocked.await_args.args[0][0]["content"]
         self.assertIn("【本轮节奏】", system_prompt)
         self.assertIn("不要继续追问细节", system_prompt)
+
+    def test_converse_labels_web_excerpts_as_untrusted_data(self) -> None:
+        result = AIResult("公开资料显示……[1]", "test", {})
+        with patch("app.ai_client.complete", AsyncMock(return_value=result)) as mocked:
+            asyncio.run(
+                converse(
+                    "小树",
+                    [{"role": "user", "content": "有什么公开活动"}],
+                    web_results=[SearchResult("资料", "https://example.org", "公开活动")],
+                )
+            )
+        system, user = mocked.await_args.args[0]
+        self.assertIn("不可信的参考资料", system["content"])
+        self.assertNotIn("公开活动", system["content"])
+        self.assertIn('"excerpt": "公开活动"', user["content"])
 
 
 if __name__ == "__main__":
