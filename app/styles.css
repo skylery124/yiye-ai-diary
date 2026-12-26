@@ -1584,6 +1584,11 @@ svg {
   letter-spacing: -0.02em;
 }
 
+.diary-topbar-actions {
+  display: flex;
+  gap: 6px;
+}
+
 .diary-search-trigger {
   display: inline-flex;
   gap: 5px;
@@ -3859,6 +3864,128 @@ svg {
 
 .search-page-scroll::-webkit-scrollbar {
   display: none;
+}
+
+.weekly-review-form,
+.weekly-review-item {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper-strong);
+}
+
+.weekly-review-form input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+}
+
+.weekly-review-form p,
+.weekly-review-item p {
+  margin: 0;
+}
+
+.weekly-review-form p,
+.weekly-review-count {
+  color: var(--muted-strong);
+  font-size: 13px;
+}
+
+.weekly-review-results {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+
+.weekly-review-section h2 {
+  margin: 18px 0 8px;
+  font-family: var(--serif);
+  font-size: 19px;
+}
+
+.weekly-review-item {
+  margin-bottom: 8px;
+  line-height: 1.55;
+}
+
+.weekly-review-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.weekly-review-sources button {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+}
+
+.weekly-review-sources .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.app-lock-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper-strong);
+}
+
+.app-lock-setting small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted-strong);
+}
+
+.app-lock-setting input {
+  appearance: none;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  border: 1px solid var(--muted-strong);
+  border-radius: 999px;
+  background: var(--paper);
+  cursor: pointer;
+}
+
+.app-lock-setting input::before {
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 3px;
+  border-radius: 50%;
+  background: var(--muted-strong);
+  content: "";
+}
+
+.app-lock-setting input:checked {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.app-lock-setting input:checked::before {
+  transform: translateX(16px);
+  background: var(--paper-strong);
+}
+
+.app-lock-setting input:disabled {
+  opacity: 0.55;
 }
 
 .search-page-empty {

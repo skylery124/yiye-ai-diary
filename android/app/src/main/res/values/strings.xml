@@ -4,4 +4,11 @@
     <string name="title_activity_main">一页</string>
     <string name="package_name">cn.skylery.yiye</string>
     <string name="custom_url_scheme">cn.skylery.yiye</string>
+    <string name="app_lock_title">一页已上锁</string>
+    <string name="app_lock_prompt">验证身份 · 一页</string>
+    <string name="app_lock_description">使用指纹或设备密码解锁</string>
+    <string name="app_lock_unlock">解锁</string>
+    <string name="app_lock_setup">请先在系统设置中设定锁屏 PIN、图案或密码。</string>
+    <string name="app_lock_retry">暂时无法打开系统验证，请再试一次。</string>
+    <string name="app_lock_save_error">无法保存应用锁设置，请再试一次。</string>
 </resources>

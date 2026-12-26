@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -119,6 +120,56 @@ class DiaryEntryTests(unittest.TestCase):
                 response = self.client.get("/v1/diaries/search", headers=self.first, params=filters)
                 self.assertEqual(response.status_code, 422)
         self.assertEqual(self.client.get("/v1/diaries/search", params={"q": "手写"}).status_code, 401)
+
+    def test_weekly_review_only_sends_the_selected_weeks_owned_entries_and_checks_references(self) -> None:
+        with Session(self.engine) as db:
+            db.add_all([
+                Diary(id=1, user_id=11, logical_date="2026-01-12", title="去图书馆", content="借书", source="manual"),
+                Diary(id=2, user_id=11, logical_date=self.day, title="再次看书", content="读完一本书", source="ai"),
+                Diary(id=3, user_id=11, logical_date=self.day, title="晚上", content="散步", source="manual"),
+                Diary(id=4, user_id=11, logical_date="2026-01-19", title="下周", content="还书", source="ai"),
+                Diary(id=5, user_id=22, logical_date=self.day, title="他人的日记", content="读书", source="manual"),
+            ])
+            db.commit()
+        response_text = json.dumps({
+            "highlights": [
+                {"text": "借了本书", "entry_ids": [5, 1, 1, 4]},
+                {"text": "无来源", "entry_ids": [5]},
+            ],
+            "themes": [
+                {"text": "同一天", "entry_ids": [2, 3]},
+                {"text": "阅读", "entry_ids": [1, 2]},
+            ],
+        })
+        model = AsyncMock(return_value=AIResult(response_text, "test-model", {}))
+        with patch("app.main.summarize_diary_week", model):
+            response = self.client.post("/v1/diaries/weekly-review?week_start=2026-01-12", headers=self.first)
+
+        self.assertEqual(response.status_code, 200)
+        model.assert_awaited_once()
+        material = model.await_args.args[0]
+        self.assertEqual([(entry["id"], entry["source"]) for entry in material], [(3, "manual"), (2, "ai"), (1, "manual")])
+        review = response.json()
+        self.assertEqual((review["end_date"], review["entry_count"], review["truncated"]), (self.day, 3, False))
+        self.assertEqual([item["text"] for item in review["highlights"]], ["借了本书"])
+        self.assertEqual([entry["id"] for entry in review["highlights"][0]["entries"]], [1])
+        self.assertEqual([item["text"] for item in review["themes"]], ["阅读"])
+        for ref in review["themes"][0]["entries"]:
+            detail = self.client.get(f"/v1/diaries/entries/{ref['id']}", headers=self.first).json()["diary"]
+            self.assertEqual((detail["title"], detail["source"]), (ref["title"], ref["source"]))
+
+    def test_weekly_review_requires_login_and_skips_the_model_for_empty_or_invalid_weeks(self) -> None:
+        endpoint = "/v1/diaries/weekly-review"
+        with patch("app.main.summarize_diary_week", new_callable=AsyncMock) as model:
+            self.assertEqual(self.client.post(endpoint + "?week_start=2026-01-12").status_code, 401)
+            for start in ("2026-01-13", "2026-02-30", "9999-12-27"):
+                self.assertEqual(self.client.post(f"{endpoint}?week_start={start}", headers=self.first).status_code, 422)
+            response = self.client.post(endpoint + "?week_start=2026-01-12", headers=self.first)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["entry_count"], 0)
+            self.assertEqual(response.json()["highlights"], [])
+            self.assertEqual(response.json()["themes"], [])
+            model.assert_not_awaited()
 
     def test_ai_entries_only_use_new_user_records_and_coexist_with_manual(self) -> None:
         manual = {"title": "手写", "content": "一小段", "mood": "平静"}

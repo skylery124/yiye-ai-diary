@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#F6F1E7"
+    android:clickable="true"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="32dp"
+    android:visibility="gone">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/app_lock_title"
+        android:textColor="#292E26"
+        android:textSize="25sp" />
+
+    <TextView
+        android:id="@+id/appLockMessage"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:accessibilityLiveRegion="polite"
+        android:gravity="center"
+        android:text="@string/app_lock_description"
+        android:textColor="#5E5B51"
+        android:textSize="15sp" />
+
+    <Button
+        android:id="@+id/appLockUnlock"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:text="@string/app_lock_unlock" />
+</LinearLayout>

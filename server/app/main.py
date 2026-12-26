@@ -32,6 +32,8 @@ from .ai_client import (
     AIServiceError,
     NoDiaryMaterialError,
     converse,
+    parse_diary_week,
+    summarize_diary_week,
     test_ai_connection,
 )
 from .android_releases import router as android_release_router
@@ -748,6 +750,70 @@ def search_diaries(
             for item in diaries[:limit]
         ],
     }
+
+
+@app.post("/v1/diaries/weekly-review")
+async def weekly_review(
+    week_start: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    _validate_diary_day(week_start)
+    monday = parse_iso_date(week_start)
+    today = current_logical_date()
+    if monday.weekday() != 0 or monday > today:
+        raise HTTPException(422, "请选择本周或过去某一周的周一")
+    sunday = monday + timedelta(days=6)
+    result = {
+        "start_date": week_start,
+        "end_date": sunday.isoformat(),
+        "highlights": [],
+        "themes": [],
+        "entry_count": 0,
+        "truncated": False,
+    }
+    entries = db.scalars(
+        select(Diary)
+        .where(Diary.user_id == user.id, Diary.logical_date.between(week_start, min(today, sunday).isoformat()))
+        .order_by(Diary.logical_date.desc(), Diary.id.desc())
+        .limit(61)
+    ).all()
+    if not entries:
+        return result
+    try:
+        ai_config = resolve_ai_config(user)
+    except AIConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    billing_source = ai_config.source if ai_config is not None else "server"
+    if billing_source == "server" and quota_snapshot(db, user)["remaining_tokens"] <= 0:
+        raise HTTPException(402, "AI 额度已用完，请联系管理员调整额度")
+
+    result["truncated"] = len(entries) > 60
+    sources = {
+        item.id: {"id": item.id, "date": item.logical_date, "title": item.title, "source": item.source}
+        for item in entries[:60]
+    }
+    result["entry_count"] = len(sources)
+    material = [
+        {**sources[item.id], "content": item.content[:900], "memo": item.memo[:200]}
+        for item in entries[:60]
+    ]
+    ai_result = None
+    try:
+        ai_result = await summarize_diary_week(material, ai_config=ai_config)
+        review = parse_diary_week(ai_result.text, sources)
+    except AIServiceError as exc:
+        record_usage(
+            db, user_id=user.id, operation="weekly_review",
+            model=ai_config.summary_model if ai_config is not None else settings.ai_summary_model,
+            result=ai_result, error=str(exc), billing_source=billing_source,
+        )
+        raise HTTPException(502, "暂时无法生成每周回顾，请稍后重试") from exc
+    record_usage(
+        db, user_id=user.id, operation="weekly_review", model=ai_result.model,
+        result=ai_result, billing_source=billing_source,
+    )
+    return {**result, **review}
 
 
 def _day_entries(db: Session, user_id: int, logical_date: str):

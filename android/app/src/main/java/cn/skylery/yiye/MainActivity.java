@@ -9,10 +9,12 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private boolean keyboardVisible;
+    private AppLockController appLock;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(AndroidUpdates.class);
+        registerPlugin(AppLock.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         View content = findViewById(android.R.id.content);
@@ -25,5 +27,22 @@ public class MainActivity extends BridgeActivity {
             return ViewCompat.onApplyWindowInsets(view, insets);
         });
         ViewCompat.requestApplyInsets(content);
+        appLock = new AppLockController(this);
+    }
+
+    AppLockController appLock() {
+        return appLock;
+    }
+
+    @Override
+    protected void onPostResume() {
+        super.onPostResume();
+        appLock.resume();
+    }
+
+    @Override
+    public void onPause() {
+        appLock.pause();
+        super.onPause();
     }
 }

@@ -100,6 +100,7 @@ const state = {
   diaryStats: null,
   diaryStatsLoading: false,
   selectedDate: null,
+  weeklyReview: { requestId: 0, loading: false },
   search: {
     query: "",
     startDate: "",
@@ -198,6 +199,12 @@ const els = {
   diaryTodayLabel: document.querySelector("#diaryTodayLabel"),
   openDiarySearch: document.querySelector("#openDiarySearch"),
   diarySearchForm: document.querySelector("#diarySearchForm"),
+  weeklyReviewPage: document.querySelector("#weeklyReviewPage"),
+  weeklyReviewForm: document.querySelector("#weeklyReviewForm"),
+  weeklyReviewDate: document.querySelector("#weeklyReviewDate"),
+  weeklyReviewRange: document.querySelector("#weeklyReviewRange"),
+  weeklyReviewResults: document.querySelector("#weeklyReviewResults"),
+  weeklyReviewGenerate: document.querySelector("#weeklyReviewGenerate"),
   diarySearchInput: document.querySelector("#diarySearchInput"),
   diarySearchClear: document.querySelector("#diarySearchClear"),
   diarySearchStart: document.querySelector("#diarySearchStart"),
@@ -583,6 +590,8 @@ function forceSignOut(message) {
   state.diaryStatsLoading = false;
   state.selectedDate = null;
   clearDiarySearch();
+  els.weeklyReviewDate.value = "";
+  resetWeeklyReview();
   state.profile = null;
   state.aiConfig = { providers: [], status: null, loading: false };
   state.draftAttachments = [];
@@ -1719,6 +1728,88 @@ function openDiarySearch() {
   });
 }
 
+function resetWeeklyReview() {
+  state.weeklyReview.requestId += 1;
+  state.weeklyReview.loading = false;
+  els.weeklyReviewResults.replaceChildren();
+  els.weeklyReviewGenerate.disabled = false;
+  els.weeklyReviewGenerate.textContent = "生成回顾";
+}
+
+function weeklyReviewDates() {
+  if (!els.weeklyReviewDate.value) return null;
+  const monday = new Date(`${els.weeklyReviewDate.value}T12:00:00Z`);
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  const start = monday.toISOString().slice(0, 10);
+  monday.setUTCDate(monday.getUTCDate() + 6);
+  return { start, end: monday.toISOString().slice(0, 10) };
+}
+
+function updateWeeklyReviewRange() {
+  const dates = weeklyReviewDates();
+  els.weeklyReviewRange.textContent = dates ? `${dates.start} 至 ${dates.end}` : "";
+}
+
+function openWeeklyReview() {
+  if (!state.time?.logical_date) return;
+  els.weeklyReviewDate.max = state.time.logical_date;
+  if (!els.weeklyReviewDate.value) els.weeklyReviewDate.value = state.time.logical_date;
+  updateWeeklyReviewRange();
+  openSubpage("weekly");
+}
+
+function renderWeeklyReview(review) {
+  if (!review.entry_count) {
+    els.weeklyReviewResults.textContent = "这一周还没有日记。";
+    return;
+  }
+  const sections = [["值得记住的事", review.highlights], ["反复出现的主题", review.themes]];
+  els.weeklyReviewResults.innerHTML = `
+    <p class="weekly-review-count">${review.truncated ? "已整理最近" : "已整理"} ${Number(review.entry_count)} 篇日记</p>
+    ${sections.map(([title, items]) => `
+      <section class="weekly-review-section">
+        <h2>${title}</h2>
+        ${items.length ? items.map((item) => `
+          <article class="weekly-review-item">
+            <p>${escapeHtml(item.text)}</p>
+            <div class="weekly-review-sources">
+              ${item.entries.map((entry) => `
+                <button class="small-button" type="button" data-week-entry="${Number(entry.id)}" data-week-date="${escapeHtml(entry.date)}">
+                  ${formatShortDate(entry.date)} · ${escapeHtml(entry.title || "原日记")}
+                  <svg class="icon" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+                </button>
+              `).join("")}
+            </div>
+          </article>
+        `).join("") : '<p class="weekly-review-count">这周的日记里没有提炼出这一类内容。</p>'}
+      </section>
+    `).join("")}
+  `;
+}
+
+async function generateWeeklyReview(event) {
+  event.preventDefault();
+  const dates = weeklyReviewDates();
+  if (!dates || state.weeklyReview.loading) return;
+  const requestId = ++state.weeklyReview.requestId;
+  state.weeklyReview.loading = true;
+  els.weeklyReviewGenerate.disabled = true;
+  els.weeklyReviewGenerate.textContent = "正在生成…";
+  els.weeklyReviewResults.textContent = "正在阅读这一周的日记…";
+  try {
+    const review = await request(`/diaries/weekly-review?week_start=${dates.start}`, { method: "POST", timeout: 90000 });
+    if (requestId === state.weeklyReview.requestId) renderWeeklyReview(review);
+  } catch (error) {
+    if (requestId === state.weeklyReview.requestId) els.weeklyReviewResults.textContent = error.message;
+  } finally {
+    if (requestId === state.weeklyReview.requestId) {
+      state.weeklyReview.loading = false;
+      els.weeklyReviewGenerate.disabled = false;
+      els.weeklyReviewGenerate.textContent = "重新生成";
+    }
+  }
+}
+
 function selectCalendarDay(date) {
   if (!state.time || date > state.time.logical_date) return;
   state.selectedDate = date;
@@ -1789,7 +1880,11 @@ async function openDiaryDetail(date, entryId = null, { restore = false, replace 
   closeAllSheets(true);
   const prior = history.state?.yiyeDiary;
   if (!restore && (prior?.date !== date || prior.entryId !== entryId)) {
-    const next = { date, entryId, fromDay: Boolean(entryId && prior?.date === date && !prior.entryId) };
+    const next = {
+      date, entryId,
+      fromDay: Boolean(entryId && prior?.date === date && !prior.entryId),
+      fromSubpage: state.subpage === "search" || state.subpage === "weekly" ? state.subpage : prior?.fromSubpage,
+    };
     if (replace) history.replaceState({ yiyeDiary: next }, "");
     else history.pushState({ yiyeDiary: next }, "");
   }
@@ -1931,28 +2026,18 @@ function renderDiaryDetail(diary) {
 
 function activateSubpage(name) {
   state.subpage = name;
-  els.writerPage.classList.toggle("is-open", name === "writer");
-  els.writerPage.setAttribute("aria-hidden", name === "writer" ? "false" : "true");
-  els.organizerPage.classList.toggle("is-open", name === "organizer");
-  els.organizerPage.setAttribute(
-    "aria-hidden",
-    name === "organizer" ? "false" : "true"
-  );
-  els.diarySearchPage.classList.toggle("is-open", name === "search");
-  els.diarySearchPage.setAttribute(
-    "aria-hidden",
-    name === "search" ? "false" : "true"
-  );
+  const pages = [
+    ["writer", els.writerPage], ["organizer", els.organizerPage],
+    ["search", els.diarySearchPage], ["weekly", els.weeklyReviewPage],
+  ];
+  for (const [key, page] of pages) {
+    page.classList.toggle("is-open", name === key);
+    page.setAttribute("aria-hidden", String(name !== key));
+  }
 }
 
 function closeSubpageVisual() {
-  state.subpage = null;
-  els.writerPage.classList.remove("is-open");
-  els.writerPage.setAttribute("aria-hidden", "true");
-  els.organizerPage.classList.remove("is-open");
-  els.organizerPage.setAttribute("aria-hidden", "true");
-  els.diarySearchPage.classList.remove("is-open");
-  els.diarySearchPage.setAttribute("aria-hidden", "true");
+  activateSubpage(null);
 }
 
 function openSubpage(name) {
@@ -1983,7 +2068,7 @@ function handleAppBack() {
     closeAllSheets();
     return true;
   }
-  if (state.detail.open && state.subpage === "search") {
+  if (state.detail.open && (state.subpage === "search" || state.subpage === "weekly")) {
     requestCloseDiaryDetail();
     return true;
   }
@@ -2453,6 +2538,40 @@ function androidUpdatePlugin() {
   return capacitor.Plugins.AndroidUpdates;
 }
 
+function appLockPlugin() {
+  const capacitor = window.Capacitor;
+  if (capacitor?.getPlatform?.() !== "android" || !capacitor.isPluginAvailable?.("AppLock")) return null;
+  return capacitor.Plugins.AppLock;
+}
+
+async function refreshAppLockSetting() {
+  const setting = els.profileContent.querySelector("[data-app-lock]");
+  if (!setting) return;
+  try {
+    const { enabled } = await appLockPlugin().getStatus();
+    setting.checked = enabled;
+    setting.disabled = false;
+  } catch {
+    setting.closest(".app-lock-setting").querySelector("small").textContent = "暂时无法读取应用锁设置。";
+  }
+}
+
+async function changeAppLockSetting(setting) {
+  const enabled = setting.checked;
+  setting.disabled = true;
+  setting.checked = !enabled;
+  try {
+    const result = await appLockPlugin().setEnabled({ enabled });
+    setting.checked = result.enabled;
+    showToast(result.enabled ? "指纹锁已开启" : "指纹锁已关闭");
+  } catch (error) {
+    showToast(error.message || "未能完成系统验证");
+  } finally {
+    if (setting.isConnected) setting.disabled = false;
+    else refreshAppLockSetting();
+  }
+}
+
 function refreshAndroidUpdateButton() {
   const button = els.profileContent.querySelector("[data-android-update]");
   if (!button) return;
@@ -2724,9 +2843,18 @@ function renderProfile() {
 
     <section class="privacy-card">
       <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
-      <span>聊天与日记不会公开；管理员仅在运维排查时可查看。文字会发送给你配置的 AI 服务，用于对话、日记和记忆整理。</span>
+      <span>聊天与日记不会公开；管理员仅在运维排查时可查看。文字会发送给你配置的 AI 服务，用于对话、日记、回顾和记忆整理。</span>
     </section>
 
+    ${appLockPlugin() ? `
+      <label class="app-lock-setting">
+        <span>
+          <strong>指纹锁</strong>
+          <small>打开 App 或离开 1 分钟后，用系统指纹或设备密码解锁。</small>
+        </span>
+        <input type="checkbox" role="switch" aria-label="指纹锁" data-app-lock disabled />
+      </label>
+    ` : ""}
     ${androidUpdatePlugin() ? `
       <button class="logout-row" type="button" data-android-update>
         <span>检查应用更新</span>
@@ -2740,6 +2868,7 @@ function renderProfile() {
     <p class="profile-footnote">一页 · AI DIARY v${escapeHtml(CONFIG.appVersion || "1.6.0")}</p>
   `;
   refreshAndroidUpdateButton();
+  refreshAppLockSetting();
 
   document.querySelector("#logoutButton")?.addEventListener("click", () => {
     closeAllSheets(true);
@@ -3821,6 +3950,17 @@ function bindEvents() {
   els.calendarNext.addEventListener("click", () => moveCalendarMonth(1));
   els.calendarReset.addEventListener("click", goToTodayCalendar);
   els.openDiarySearch.addEventListener("click", openDiarySearch);
+  document.querySelector("#openWeeklyReview").addEventListener("click", openWeeklyReview);
+  document.querySelector("#weeklyReviewBack").addEventListener("click", () => requestCloseSubpage("weekly"));
+  els.weeklyReviewDate.addEventListener("change", () => {
+    resetWeeklyReview();
+    updateWeeklyReviewRange();
+  });
+  els.weeklyReviewForm.addEventListener("submit", generateWeeklyReview);
+  els.weeklyReviewResults.addEventListener("click", (event) => {
+    const entry = event.target.closest("[data-week-entry]");
+    if (entry) openDiaryDetail(entry.dataset.weekDate, Number(entry.dataset.weekEntry));
+  });
   els.diarySearchBack.addEventListener("click", () =>
     requestCloseSubpage("search")
   );
@@ -3876,6 +4016,9 @@ function bindEvents() {
     if (event.target.closest("[data-open-ai]")) openAIConfig();
     if (event.target.closest("[data-open-memory]")) openMemoryBook();
     if (event.target.closest("[data-android-update]")) checkAndroidUpdate(true);
+  });
+  els.profileContent.addEventListener("change", (event) => {
+    if (event.target.matches("[data-app-lock]")) changeAppLockSetting(event.target);
   });
 
   els.diaryStats.addEventListener("click", (event) => {
@@ -4015,7 +4158,7 @@ function bindEvents() {
     }
 
     const route = historyRoute.yiyeDiary;
-    closeSubpageVisual();
+    activateSubpage(state.token && route?.fromSubpage ? route.fromSubpage : null);
     if (route && state.token && state.time) {
       openDiaryDetail(route.date, route.entryId, { restore: true });
     } else {

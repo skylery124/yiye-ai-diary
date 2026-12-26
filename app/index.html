@@ -10,7 +10,7 @@
     <meta name="theme-color" content="#21372b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>一页 · AI 日记</title>
-    <link rel="stylesheet" href="./styles.css?v=1.6.2" />
+    <link rel="stylesheet" href="./styles.css?v=1.6.3" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true">
@@ -327,10 +327,16 @@
         <section class="page diary-page" id="pageDiary" data-page="diary">
           <header class="diary-topbar">
             <time id="diaryTodayLabel">今天</time>
-            <button class="diary-search-trigger" type="button" id="openDiarySearch" aria-label="搜索日记">
-              <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-              <span>搜索</span>
-            </button>
+            <div class="diary-topbar-actions">
+              <button class="diary-search-trigger" type="button" id="openWeeklyReview">
+                <svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg>
+                <span>每周回顾</span>
+              </button>
+              <button class="diary-search-trigger" type="button" id="openDiarySearch" aria-label="搜索日记">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                <span>搜索</span>
+              </button>
+            </div>
           </header>
 
           <div class="page-scroll diary-scroll">
@@ -490,6 +496,26 @@
         <p class="organizer-footnote">
           整理会消耗 AI 额度；生成后仍可阅读、修改或删除。
         </p>
+      </div>
+    </section>
+
+    <section class="subpage search-page" id="weeklyReviewPage" aria-hidden="true">
+      <header class="subpage-header">
+        <button class="detail-back" type="button" id="weeklyReviewBack" aria-label="返回日记">
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
+        </button>
+        <span>每周回顾</span>
+        <span class="header-spacer"></span>
+      </header>
+      <div class="search-page-scroll">
+        <form class="weekly-review-form" id="weeklyReviewForm">
+          <label for="weeklyReviewDate">选择一周中的任意一天</label>
+          <input id="weeklyReviewDate" type="date" min="0001-01-01" required />
+          <p id="weeklyReviewRange"></p>
+          <p>点击生成后，这一周的手写和 AI 日记会交给你配置的 AI 服务整理。</p>
+          <button class="primary-button" id="weeklyReviewGenerate" type="submit">生成回顾</button>
+        </form>
+        <div class="weekly-review-results" id="weeklyReviewResults" aria-live="polite"></div>
       </div>
     </section>
 
@@ -821,7 +847,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=1.6.2"></script>
-    <script src="./app.js?v=1.6.2"></script>
+    <script src="./config.js?v=1.6.3"></script>
+    <script src="./app.js?v=1.6.3"></script>
   </body>
 </html>
