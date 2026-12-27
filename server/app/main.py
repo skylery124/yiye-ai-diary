@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -38,6 +38,7 @@ from .ai_client import (
 )
 from .android_releases import router as android_release_router
 from .config import APP_VERSION, settings
+from .diary_export import EXPORT_TYPES, render_export
 from .database import (
     Base,
     SessionLocal,
@@ -674,6 +675,36 @@ def diary_stats(
     return diary_stats_for_user(db, user.id)
 
 
+@app.get("/v1/diaries/export")
+def export_diaries(
+    format: str = Query(pattern="^(md|json|csv)$"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    user_id = user.id
+    bind = db.get_bind()
+    query = (
+        select(Diary)
+        .where(Diary.user_id == user_id)
+        .order_by(Diary.logical_date, Diary.id)
+        .execution_options(yield_per=100)
+    )
+
+    def generate():
+        with Session(bind) as export_db:
+            yield from render_export(export_db.scalars(query), format)
+
+    filename = f"yiye-diaries-{current_logical_date()}.{format}"
+    return StreamingResponse(
+        generate(),
+        media_type=EXPORT_TYPES[format],
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
+
+
 def _search_excerpt(content: str, needle: str) -> str:
     text = " ".join((content or "").split())
     index = text.casefold().find(needle.casefold()) if needle else -1
@@ -684,6 +715,23 @@ def _search_excerpt(content: str, needle: str) -> str:
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(text) else ""
     return f"{prefix}{text[start:end]}{suffix}"
+
+
+def _search_result(item: Diary, needle: str) -> dict:
+    details = diary_to_dict(item)
+    return {
+        "id": item.id,
+        "date": item.logical_date,
+        "title": item.title,
+        "mood": item.mood,
+        "source": item.source,
+        "summary": item.summary,
+        "snippet": _search_excerpt(
+            " ".join(part for part in (item.content, item.memo) if part), needle
+        ),
+        "emotion_keywords": details["emotion_keywords"],
+        "tags": details["tags"],
+    }
 
 
 @app.get("/v1/diaries/search")
@@ -731,24 +779,7 @@ def search_diaries(
     return {
         "query": needle,
         "next_offset": offset + limit if len(diaries) > limit else None,
-        "items": [
-            {
-                "id": item.id,
-                "date": item.logical_date,
-                "title": item.title,
-                "mood": item.mood,
-                "source": item.source,
-                "summary": item.summary,
-                "snippet": _search_excerpt(
-                    " ".join(part for part in (item.content, item.memo) if part),
-                    needle,
-                ),
-                "emotion_keywords": diary_to_dict(item).get(
-                    "emotion_keywords", []
-                ),
-            }
-            for item in diaries[:limit]
-        ],
+        "items": [_search_result(item, needle) for item in diaries[:limit]],
     }
 
 

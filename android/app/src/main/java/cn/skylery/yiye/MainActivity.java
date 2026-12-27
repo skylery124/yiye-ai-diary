@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(AndroidUpdates.class);
         registerPlugin(AppLock.class);
+        registerPlugin(DiaryExport.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         View content = findViewById(android.R.id.content);

@@ -10,7 +10,7 @@
     <meta name="theme-color" content="#21372b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>一页 · AI 日记</title>
-    <link rel="stylesheet" href="./styles.css?v=1.6.3" />
+    <link rel="stylesheet" href="./styles.css?v=1.6.4" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true">
@@ -326,24 +326,29 @@
 
         <section class="page diary-page" id="pageDiary" data-page="diary">
           <header class="diary-topbar">
-            <time id="diaryTodayLabel">今天</time>
-            <div class="diary-topbar-actions">
-              <button class="diary-search-trigger" type="button" id="openWeeklyReview">
-                <svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg>
-                <span>每周回顾</span>
-              </button>
-              <button class="diary-search-trigger" type="button" id="openDiarySearch" aria-label="搜索日记">
-                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-                <span>搜索</span>
-              </button>
+            <div>
+              <h1>日记</h1>
+              <time id="diaryTodayLabel">今天</time>
             </div>
+            <button class="diary-export-trigger" type="button" id="openDiaryExport">导出</button>
           </header>
 
           <div class="page-scroll diary-scroll">
-            <section class="diary-stats-panel" id="diaryStats" aria-label="日记统计">
-              <div class="diary-stats-loading"><span></span>正在整理这些天的痕迹…</div>
-            </section>
-            <section class="calendar-card">
+            <div class="diary-actions">
+              <button class="diary-action diary-action--write" type="button" id="writeTodayDiary">
+                <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg>
+                <span>写日记</span>
+              </button>
+              <button class="diary-action" type="button" id="openDiarySearch" aria-label="搜索日记">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                <span>搜索</span>
+              </button>
+              <button class="diary-action" type="button" id="openWeeklyReview">
+                <svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg>
+                <span>每周回顾</span>
+              </button>
+            </div>
+            <section class="calendar-card" aria-label="日记月历">
               <div class="calendar-head">
                 <button class="calendar-arrow" type="button" id="calendarPrev" aria-label="上个月">
                   <svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
@@ -365,7 +370,9 @@
                 <span><i class="legend-chat"></i>有对话</span>
               </div>
             </section>
-
+            <section class="diary-stats-panel" id="diaryStats" aria-label="日记统计">
+              <div class="diary-stats-loading"><span></span>正在整理这些天的痕迹…</div>
+            </section>
           </div>
         </section>
 
@@ -377,7 +384,7 @@
       </main>
 
       <nav class="bottom-nav" aria-label="主导航">
-        <button class="nav-item is-active" type="button" data-nav="chat">
+        <button class="nav-item is-active" type="button" data-nav="chat" aria-current="page">
           <span class="nav-icon"><svg class="icon" aria-hidden="true"><use href="#i-chat"></use></svg></span>
           <span>对话</span>
         </button>
@@ -516,6 +523,23 @@
           <button class="primary-button" id="weeklyReviewGenerate" type="submit">生成回顾</button>
         </form>
         <div class="weekly-review-results" id="weeklyReviewResults" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="subpage search-page" id="diaryExportPage" aria-hidden="true">
+      <header class="subpage-header">
+        <button class="detail-back" type="button" id="diaryExportBack" aria-label="返回日记">
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
+        </button>
+        <span>导出日记</span>
+        <span class="header-spacer"></span>
+      </header>
+      <div class="search-page-scroll diary-export-options">
+        <p>导出当前账号的全部手写日记和 AI 日记。</p>
+        <button type="button" data-export-format="md"><strong>Markdown</strong><span>.md</span></button>
+        <button type="button" data-export-format="json"><strong>JSON</strong><span>.json</span></button>
+        <button type="button" data-export-format="csv"><strong>CSV 表格</strong><span>.csv</span></button>
+        <p id="diaryExportStatus" role="status"></p>
       </div>
     </section>
 
@@ -847,7 +871,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=1.6.3"></script>
-    <script src="./app.js?v=1.6.3"></script>
+    <script src="./config.js?v=1.6.4"></script>
+    <script src="./app.js?v=1.6.4"></script>
   </body>
 </html>

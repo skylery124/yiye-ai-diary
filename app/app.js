@@ -198,6 +198,8 @@ const els = {
   calendarReset: document.querySelector("#calendarReset"),
   diaryTodayLabel: document.querySelector("#diaryTodayLabel"),
   openDiarySearch: document.querySelector("#openDiarySearch"),
+  diaryExportPage: document.querySelector("#diaryExportPage"),
+  diaryExportStatus: document.querySelector("#diaryExportStatus"),
   diarySearchForm: document.querySelector("#diarySearchForm"),
   weeklyReviewPage: document.querySelector("#weeklyReviewPage"),
   weeklyReviewForm: document.querySelector("#weeklyReviewForm"),
@@ -408,6 +410,7 @@ function formatMonth(year, month) {
 
 function updateDiaryTodayLabel() {
   if (!els.diaryTodayLabel || !state.time?.logical_date) return;
+  els.diaryTodayLabel.dateTime = state.time.logical_date;
   els.diaryTodayLabel.textContent = formatLongDate(state.time.logical_date);
 }
 
@@ -487,6 +490,7 @@ async function request(path, options = {}) {
     timeout = 30000,
     headers = {},
     signal,
+    responseType = "json",
   } = options;
 
   const controller = new AbortController();
@@ -522,6 +526,7 @@ async function request(path, options = {}) {
     signal?.removeEventListener("abort", abort);
   }
 
+  if (response.ok && responseType === "blob") return response.blob();
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && auth) {
     if (requestHeaders.Authorization === `Bearer ${state.token}`) {
@@ -714,7 +719,10 @@ async function switchPage(page, options = {}) {
     section.classList.toggle("is-active", section.dataset.page === page);
   });
   els.navItems.forEach((item) => {
-    item.classList.toggle("is-active", item.dataset.nav === page);
+    const active = item.dataset.nav === page;
+    item.classList.toggle("is-active", active);
+    if (active) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
   });
   closeAllSheets(true);
   toggleAttachmentPanel(false);
@@ -1341,11 +1349,13 @@ function renderCalendar() {
 
   const first = new Date(year, month - 1, 1, 12);
   const leading = (first.getDay() + 6) % 7;
+  const daysInMonth = new Date(year, month, 0, 12).getDate();
+  const cellCount = Math.ceil((leading + daysInMonth) / 7) * 7;
   const gridStart = new Date(year, month - 1, 1 - leading, 12);
   const todayKey = state.time?.logical_date;
   const cells = [];
 
-  for (let index = 0; index < 42; index += 1) {
+  for (let index = 0; index < cellCount; index += 1) {
     const date = new Date(gridStart);
     date.setDate(gridStart.getDate() + index);
     const key = toDateKey(date);
@@ -1378,6 +1388,7 @@ function renderCalendar() {
         type="button"
         data-calendar-day="${key}"
         aria-label="${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日${event?.has_diary ? `，${event.diary_count || 1} 篇日记` : ""}"
+        ${isToday ? 'aria-current="date"' : ""}
         ${future ? "disabled" : ""}
       >
         <span class="day-number">${date.getDate()}</span>
@@ -1506,7 +1517,6 @@ function renderDiaryStats() {
   els.diaryStats.innerHTML = `
     <div class="diary-stats-heading">
       <div>
-        <p class="eyebrow">YOUR DAYS, IN NUMBERS</p>
         <h2>日记里的这些天</h2>
       </div>
       <span>${monthLabel || "本月"}</span>
@@ -1599,6 +1609,19 @@ function renderSearchIdle() {
   `;
 }
 
+function highlightSearchMatch(value, pattern) {
+  if (!pattern) return escapeHtml(value);
+  return String(value ?? "").split(pattern).map((part, index) =>
+    index % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)
+  ).join("");
+}
+
+function searchDateRangeLabel(start, end) {
+  if (start && end) return start === end ? start : `${start} 至 ${end}`;
+  if (start) return `${start} 起`;
+  return end ? `截至 ${end}` : "";
+}
+
 function renderSearchState() {
   const { query, startDate, endDate, results, nextOffset, loading, error } = state.search;
   if (!els.diarySearchResults) return;
@@ -1607,11 +1630,16 @@ function renderSearchState() {
     return;
   }
 
+  const dateRange = searchDateRangeLabel(startDate, endDate);
+  const literalQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = query ? new RegExp(`(${literalQuery})`, "giu") : null;
+  const highlight = (value) => highlightSearchMatch(value, pattern);
   let content = `
     <div class="search-results-heading">
       <h2>${query ? `“${escapeHtml(query)}”` : "日期筛选结果"}</h2>
       <span>${loading && !results.length ? "正在搜索" : `${results.length} 篇日记`}</span>
     </div>
+    ${dateRange ? `<p class="search-active-dates">日期范围 · ${escapeHtml(dateRange)}</p>` : ""}
   `;
 
   if (loading && !results.length) {
@@ -1636,20 +1664,28 @@ function renderSearchState() {
       <div class="search-results">
         ${results
           .map(
-            (item) => `
+            (item) => {
+              const containsMatch = (value) => pattern && String(value ?? "").split(pattern).length > 1;
+              const snippet = !containsMatch(item.snippet) && containsMatch(item.summary)
+                ? item.summary
+                : item.snippet || item.summary;
+              const matchingTags = (item.tags || []).filter(containsMatch);
+              return `
               <button class="search-result" type="button" data-entry-id="${Number(item.id)}" data-entry-date="${escapeHtml(item.date)}">
                 <span class="search-result-top">
-                  <time datetime="${escapeHtml(item.date)}">${escapeHtml(item.date)} · ${escapeHtml(item.mood)}${
+                  <time datetime="${escapeHtml(item.date)}">${escapeHtml(item.date)} · ${highlight(item.mood)}${
                     item.emotion_keywords?.length
-                      ? ` · ${item.emotion_keywords.map((word) => escapeHtml(word)).join(" · ")}`
+                      ? ` · ${item.emotion_keywords.map(highlight).join(" · ")}`
                       : ""
                   }</time>
                   <span class="source-label">${item.source === "manual" ? "手写日记" : "AI 日记"}</span>
                 </span>
-                <h3>${escapeHtml(item.title)}</h3>
-                <p>${escapeHtml(item.snippet || item.summary || "")}</p>
+                <h3>${highlight(item.title)}</h3>
+                <p>${highlight(snippet)}</p>
+                ${matchingTags.length ? `<p>标签 · ${matchingTags.map(highlight).join(" · ")}</p>` : ""}
               </button>
-            `
+            `;
+            }
           )
           .join("")}
       </div>
@@ -1726,6 +1762,41 @@ function openDiarySearch() {
   requestAnimationFrame(() => {
     els.diarySearchInput?.focus();
   });
+}
+
+async function downloadDiaries(format) {
+  const buttons = [...els.diaryExportPage.querySelectorAll("[data-export-format]")];
+  if (buttons.some((button) => button.disabled)) return;
+  const token = state.token;
+  buttons.forEach((button) => { button.disabled = true; });
+  els.diaryExportStatus.textContent = "正在准备导出文件…";
+  try {
+    const blob = await request(`/diaries/export?format=${format}`, { responseType: "blob", timeout: 60000 });
+    if (state.token !== token || state.subpage !== "export") return;
+    const filename = `yiye-diaries-${state.time?.logical_date || new Date().toISOString().slice(0, 10)}.${format}`;
+    if (window.Capacitor?.isNativePlatform?.()) {
+      // Keep UTF-8 bytes intact, including the BOM used by CSV readers.
+      const content = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await blob.arrayBuffer());
+      if (state.token !== token || state.subpage !== "export") return;
+      els.diaryExportStatus.textContent = "请选择保存位置";
+      const result = await window.Capacitor.Plugins.DiaryExport.save({ filename, content, format });
+      els.diaryExportStatus.textContent = result.saved ? "日记已导出" : "已取消保存";
+    } else {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      els.diaryExportStatus.textContent = "已开始下载";
+    }
+  } catch (error) {
+    if (state.token === token) els.diaryExportStatus.textContent = error.message || "导出失败，请重试";
+  } finally {
+    buttons.forEach((button) => { button.disabled = false; });
+  }
 }
 
 function resetWeeklyReview() {
@@ -2029,6 +2100,7 @@ function activateSubpage(name) {
   const pages = [
     ["writer", els.writerPage], ["organizer", els.organizerPage],
     ["search", els.diarySearchPage], ["weekly", els.weeklyReviewPage],
+    ["export", els.diaryExportPage],
   ];
   for (const [key, page] of pages) {
     page.classList.toggle("is-open", name === key);
@@ -3949,7 +4021,19 @@ function bindEvents() {
   els.calendarPrev.addEventListener("click", () => moveCalendarMonth(-1));
   els.calendarNext.addEventListener("click", () => moveCalendarMonth(1));
   els.calendarReset.addEventListener("click", goToTodayCalendar);
+  document.querySelector("#writeTodayDiary").addEventListener("click", () => openEditor(state.time?.logical_date));
   els.openDiarySearch.addEventListener("click", openDiarySearch);
+  document.querySelector("#openDiaryExport").addEventListener("click", () => {
+    if (!els.diaryExportPage.querySelector("button[data-export-format]:disabled")) {
+      els.diaryExportStatus.textContent = "";
+    }
+    openSubpage("export");
+  });
+  document.querySelector("#diaryExportBack").addEventListener("click", () => requestCloseSubpage("export"));
+  els.diaryExportPage.addEventListener("click", (event) => {
+    const format = event.target.closest("[data-export-format]")?.dataset.exportFormat;
+    if (format) downloadDiaries(format);
+  });
   document.querySelector("#openWeeklyReview").addEventListener("click", openWeeklyReview);
   document.querySelector("#weeklyReviewBack").addEventListener("click", () => requestCloseSubpage("weekly"));
   els.weeklyReviewDate.addEventListener("change", () => {

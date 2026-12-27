@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -74,6 +76,43 @@ class DiaryEntryTests(unittest.TestCase):
         self.assertEqual(self.client.delete(individual, headers=self.first).status_code, 200)
         day = self.client.get(self.day_url, headers=self.first).json()
         self.assertEqual([entry["id"] for entry in day["entries"]], [second_id])
+
+    def test_export_includes_both_sources_and_only_the_signed_in_accounts_diaries(self) -> None:
+        content = '第一行, "引号"\n第二行'
+        with Session(self.engine) as db:
+            db.add_all([
+                Diary(id=1, user_id=11, logical_date=self.day, title="=1+1", content=content, source="manual"),
+                Diary(id=2, user_id=11, logical_date=self.day, title="AI 整理", content="第二篇", source="ai"),
+                Diary(id=3, user_id=22, logical_date=self.day, title="其他账号", content="私密正文", source="manual"),
+            ])
+            db.commit()
+
+        route = "/v1/diaries/export"
+        self.assertEqual(self.client.get(route, params={"format": "json"}).status_code, 401)
+        self.assertEqual(self.client.get(route, params={"format": "txt"}, headers=self.first).status_code, 422)
+        responses = {}
+        for file_format, media_type in {"md": "text/markdown", "json": "application/json", "csv": "text/csv"}.items():
+            response = self.client.get(route, params={"format": file_format}, headers=self.first)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.headers["content-type"].startswith(media_type))
+            self.assertTrue(response.headers["content-disposition"].endswith(f'.{file_format}"'))
+            self.assertEqual(response.headers["cache-control"], "private, no-store")
+            self.assertNotIn("私密正文", response.text)
+            responses[file_format] = response
+
+        exported = responses["json"].json()
+        self.assertEqual(exported["schema_version"], 1)
+        self.assertEqual([(item["id"], item["source"]) for item in exported["entries"]], [(1, "manual"), (2, "ai")])
+        self.assertEqual(exported["entries"][0]["content"], content)
+        markdown = responses["md"].text
+        for text in ("手写日记", "AI 日记", content):
+            self.assertIn(text, markdown)
+        csv_file = responses["csv"].content
+        self.assertTrue(csv_file.startswith(b"\xef\xbb\xbf"))
+        rows = list(csv.DictReader(io.StringIO(csv_file.decode("utf-8-sig"))))
+        self.assertEqual([row["来源"] for row in rows], ["手写日记", "AI 日记"])
+        self.assertEqual(rows[0]["标题"], "'=1+1")
+        self.assertEqual(rows[0]["正文"], content)
 
     def test_search_combines_dates_and_keyword_and_opens_exact_owned_entry(self) -> None:
         with Session(self.engine) as db:
